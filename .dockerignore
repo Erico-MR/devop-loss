@@ -1,0 +1,12 @@
+target
+.git
+node_modules
+npm-debug.log
+.github
+.freebuff
+docs
+examples
+adapters
+scripts
+*.md
+!README.md

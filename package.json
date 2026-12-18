@@ -1,0 +1,41 @@
+{
+  "name": "devop-loss",
+  "version": "0.1.0",
+  "description": "Terminal-first observability and monitoring platform (thin npm installer/launcher for the native Rust binary)",
+  "license": "MIT",
+  "bin": {
+    "devop-loss": "npm/launcher.js"
+  },
+  "files": [
+    "npm/launcher.js",
+    "npm/install.js",
+    "npm/platform.js",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "postinstall": "node npm/install.js",
+    "test:npm": "node --test npm/test/platform.test.js npm/test/install.test.js npm/test/launcher.test.js",
+    "build:native": "cargo build --release --locked"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Erico-MR/devop-loss.git"
+  },
+  "homepage": "https://github.com/Erico-MR/devop-loss",
+  "bugs": {
+    "url": "https://github.com/Erico-MR/devop-loss/issues"
+  },
+  "keywords": [
+    "monitoring",
+    "observability",
+    "terminal",
+    "tui",
+    "docker",
+    "metrics"
+  ]
+}

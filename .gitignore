@@ -1,0 +1,19 @@
+# Rust build output
+/target
+node_modules/
+/
+
+# Local config and runtime data
+*.log
+.env
+.env.*
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+*prompt.md
+.freebuff/

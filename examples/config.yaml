@@ -1,0 +1,39 @@
+# devop-loss configuration example
+# Default path: ~/.config/devop-loss/config.yaml
+# Override with --config PATH or DEVOP_LOSS_CONFIG=PATH.
+
+app:
+  refresh_interval: 2s   # allowed: 250ms .. 60s
+  theme: dark            # dark | light
+  unicode: true          # false enables ASCII fallback for bars/sparklines
+  timezone: local        # local | utc
+
+metrics:
+  enabled: true
+  mode: live             # live is the only mode available in this build
+  retention: 7d          # allowed: 1m .. 365d (used by local history mode, Phase 2)
+
+collectors:
+  system:
+    enabled: true
+  docker:
+    enabled: true        # read-only Docker Engine API monitoring via the host socket
+    socket: /var/run/docker.sock  # unix://, npipe://, //./pipe/..., tcp://host:port, http://host:port
+    timeout: 5s          # allowed: 500ms .. 60s
+  kubernetes:
+    enabled: false       # Kubernetes collector is planned for Phase 4
+  prometheus:
+    enabled: false       # Prometheus collector is planned for Phase 2
+    scrape_interval: 15s
+    endpoints: []
+    # endpoints:
+    #   - name: node-exporter
+    #     url: http://localhost:9100/metrics
+
+logs:
+  enabled: true
+  max_buffer_size: 10000 # 1 .. 1000000
+
+alerts:
+  enabled: true
+  evaluation_interval: 15s

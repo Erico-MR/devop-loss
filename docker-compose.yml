@@ -1,0 +1,21 @@
+services:
+  devop-loss:
+    build: .
+    image: devop-loss:dev
+    stdin_open: true
+    tty: true
+    # Read-only Docker Engine API access for container monitoring (GET only).
+    # The socket mount is read-only at the mount level; the daemon API itself
+    # does not enforce read-only access, so devop-loss only issues GET requests.
+    # On Linux hosts set DOCKER_GID to the socket group, e.g.
+    #   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up --build
+    # Docker Desktop's socket is owned by root:root (group 0), the default here.
+    group_add:
+      - "${DOCKER_GID:-0}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Optional: mount your own configuration file.
+      # - "$HOME/.config/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro"
+    # Optional on Linux hosts for host-level system metrics:
+    # pid: host
+    # network_mode: host
