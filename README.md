@@ -1,5 +1,9 @@
 # devop-loss
 
+<p align="center">
+  <img src="logo-devoplôsy.png" alt="devop-loss logo" width="320">
+</p>
+
 **Terminal-first observability and monitoring platform.**
 
 devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, processes, metrics, logs and alerts into one keyboard-driven terminal application. It works usefully on a machine with **no monitoring stack installed**. Prometheus, Docker, Kubernetes and OpenTelemetry integrations are optional capabilities, not runtime dependencies.
