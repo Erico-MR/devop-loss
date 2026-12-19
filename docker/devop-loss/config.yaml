@@ -1,0 +1,25 @@
+# Test configuration used by docker-compose.yml.
+# Mounted read-only at /home/devop-loss/.config/devop-loss/config.yaml.
+app:
+  refresh_interval: 2s
+  theme: dark
+  unicode: true
+  timezone: local
+
+datasources:
+  - name: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    enabled: true
+    is_default: true
+    access: proxy
+    timeout: 10s
+    connect_timeout: 5s
+
+exporters:
+  - name: node-exporter
+    type: node-exporter
+    url: http://node-exporter:9100/metrics
+    enabled: true
+    scrape_interval: 15s
+    scrape_timeout: 5s

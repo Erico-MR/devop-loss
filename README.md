@@ -362,20 +362,31 @@ The runtime image:
 - exposes config at `/home/devop-loss/.config/devop-loss/config.yaml` and data at `/var/lib/devop-loss`
 - supports an interactive TTY with `docker run --rm -it`
 
-The included `docker-compose.yml` wires the host Docker socket by default for Docker monitoring:
+The included `docker-compose.yml` wires the host Docker socket for Docker monitoring and adds a test Prometheus + node-exporter stack wired to a mounted config (`docker/devop-loss/config.yaml`):
 
 ```yaml
 services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports: ["9090:9090"]
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    ports: ["9100:9100"]
   devop-loss:
     build: .
     stdin_open: true
     tty: true
+    depends_on: [prometheus, node-exporter]
     group_add: ["${DOCKER_GID:-0}"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./docker/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro
+      - ./examples/grafana-node-exporter.json:/home/devop-loss/grafana-node-exporter.json:ro
 ```
 
-Run it with `docker compose up --build`. On Linux hosts, set `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` so the non-root user can read the socket; Docker Desktop's socket is `root:root` (group 0), which is the default. For a manual run:
+Run it with `docker compose up --build`. The test datasource is `prometheus` (`http://prometheus:9090`, default) and the test exporter is `node-exporter` (`http://node-exporter:9100/metrics`). See [docs/operations/observability.md](docs/operations/observability.md#test-with-docker-compose) for commands to test datasources, queries, exporters, dashboards and the TUI against this stack. Stop it with `docker compose down`. On Linux hosts, set `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` so the non-root user can read the socket; Docker Desktop's socket is `root:root` (group 0), which is the default. For a manual run:
 
 ```bash
 docker run --rm -it \

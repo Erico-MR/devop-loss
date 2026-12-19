@@ -1,9 +1,34 @@
 services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    ports:
+      - "9100:9100"
+
   devop-loss:
     build: .
     image: devop-loss:dev
     stdin_open: true
     tty: true
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      node-exporter:
+        condition: service_started
     # Read-only Docker Engine API access for container monitoring (GET only).
     # The socket mount is read-only at the mount level; the daemon API itself
     # does not enforce read-only access, so devop-loss only issues GET requests.
@@ -14,7 +39,11 @@ services:
       - "${DOCKER_GID:-0}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      # Optional: mount your own configuration file.
+      # Test configuration wired to the compose Prometheus and node-exporter services.
+      - ./docker/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro
+      # Example Grafana dashboard for `dashboard import` inside the container.
+      - ./examples/grafana-node-exporter.json:/home/devop-loss/grafana-node-exporter.json:ro
+      # Optional: mount your own configuration file instead.
       # - "$HOME/.config/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro"
     # Optional on Linux hosts for host-level system metrics:
     # pid: host

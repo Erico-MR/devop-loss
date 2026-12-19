@@ -125,6 +125,14 @@ docker run --rm --group-add "${DOCKER_GID:-0}" \
 In the TUI, press `5` for the Docker view, `Enter` for container details and
 recent logs, `/` to filter and `r` in the detail overlay to reload logs.
 
+**Test Prometheus stack with compose:** `docker-compose.yml` also starts
+`prometheus` (`http://127.0.0.1:9090`), `node-exporter` (`http://127.0.0.1:9100/metrics`)
+and mounts `docker/devop-loss/config.yaml` into the `devop-loss` container. The
+config declares the default datasource `prometheus` and the direct exporter
+`node-exporter`. Adding `managed_by_datasource: prometheus` to an exporter blocks
+direct scraping unless `--direct` is used. See
+[observability operations](observability.md#test-with-docker-compose).
+
 **Security warning:** access to the Docker socket can grant effective host-level
 control. Mounting it `:ro` does not make the Docker API read-only; devop-loss
 itself only sends HTTP GET requests (containers, inspect, stats, logs). Grant
