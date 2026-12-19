@@ -511,8 +511,15 @@ mod tests {
 
     #[test]
     fn parses_supported_endpoints() {
+        let default_endpoint = DockerEndpoint::parse("/var/run/docker.sock", None).unwrap();
+        #[cfg(windows)]
         assert_eq!(
-            DockerEndpoint::parse("/var/run/docker.sock", None).unwrap(),
+            default_endpoint,
+            DockerEndpoint::NamedPipe("//./pipe/docker_engine".into())
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            default_endpoint,
             DockerEndpoint::Unix(PathBuf::from("/var/run/docker.sock"))
         );
         assert_eq!(
