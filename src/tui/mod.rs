@@ -91,6 +91,9 @@ pub fn run(mut app: App, rt: &tokio::runtime::Handle) -> Result<(), AppError> {
                         AppAction::None => {}
                     }
                     handle_log_request(&mut app, rt);
+                    if app.view == crate::app::View::Dashboard && app.take_dashboard_loading() {
+                        refresh_dashboard(&mut app, rt);
+                    }
                     dirty = true;
                 }
                 Event::Resize(_, _) => {
@@ -110,6 +113,34 @@ fn collect_once(app: &mut App, rt: &tokio::runtime::Handle) {
     let health = rt.block_on(app.registry.health_all());
     app.record_outcomes(outcomes);
     app.set_health(health);
+    if app.view == crate::app::View::Dashboard {
+        refresh_dashboard(app, rt);
+    }
+}
+
+/// Executes the current dashboard panels off the UI thread (blocking HTTP
+/// requests run inside `spawn_blocking`).
+fn refresh_dashboard(app: &mut App, rt: &tokio::runtime::Handle) {
+    let Some((dashboard, range, overrides, datasource_override)) = app.dashboard_request() else {
+        return;
+    };
+    let registry = app.datasource_registry.clone();
+    let joined = rt.block_on(async move {
+        tokio::task::spawn_blocking(move || {
+            crate::dashboard::execute_dashboard(
+                &registry,
+                &dashboard,
+                &range,
+                &overrides,
+                datasource_override.as_deref(),
+            )
+        })
+        .await
+    });
+    match joined {
+        Ok(results) => app.set_dashboard_results(results),
+        Err(err) => app.set_status(format!("dashboard query task failed: {err}")),
+    }
 }
 
 /// Fetches container logs on demand when a container detail overlay opens.

@@ -1,5 +1,7 @@
 //! Non-interactive command handlers.
 
+pub mod observability;
+
 use std::io::IsTerminal;
 use std::time::Instant;
 
@@ -22,12 +24,22 @@ const SCHEMA_VERSION: u32 = 1;
 /// Dispatches the parsed CLI command.
 pub fn run(cli: Cli, rt: &Handle) -> Result<i32, AppError> {
     match &cli.command {
-        None | Some(Command::Dashboard) => {
+        None | Some(Command::Dashboard { command: None }) => {
             let loaded = Config::load_effective(cli.config.clone())?;
-            let app = App::new(loaded.config, loaded.path, loaded.used_defaults)?;
+            let mut app = App::new(loaded.config, loaded.path, loaded.used_defaults)?;
+            let dashboards = crate::dashboard::DashboardStore::default_store()
+                .list()
+                .unwrap_or_default();
+            app.set_dashboards(dashboards);
             tui::run(app, rt)?;
             Ok(EXIT_OK)
         }
+        Some(Command::Dashboard {
+            command: Some(command),
+        }) => observability::run_dashboard(&cli, command, rt),
+        Some(Command::Datasource { command }) => observability::run_datasource(&cli, command),
+        Some(Command::Exporter { command }) => observability::run_exporter(&cli, command),
+        Some(Command::Query { .. }) => observability::run_query(&cli),
         Some(Command::System) => cmd_system(&cli, rt),
         Some(Command::Metrics) => cmd_metrics(&cli, rt),
         Some(Command::Processes) => cmd_processes(&cli, rt),

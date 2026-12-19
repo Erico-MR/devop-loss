@@ -49,6 +49,10 @@ impl AppError {
 /// Returns true when a configuration key may hold a secret value.
 pub fn is_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
+    // Environment variable names are references, not secret values.
+    if lower.ends_with("_env") || lower.ends_with("_env_var") {
+        return false;
+    }
     const TERMS: &[&str] = &[
         "password",
         "passwd",

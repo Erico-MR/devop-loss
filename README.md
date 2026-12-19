@@ -4,7 +4,7 @@
 
 devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, processes, metrics, logs and alerts into one keyboard-driven terminal application. It works usefully on a machine with **no monitoring stack installed**. Prometheus, Docker, Kubernetes and OpenTelemetry integrations are optional capabilities, not runtime dependencies.
 
-> **Project status:** Phase 1 (local system-monitoring MVP) and Docker monitoring (Phase 4 slice) are implemented and tested. Prometheus/metrics explorer (Phase 2), logs/alerting (Phase 3), Kubernetes/OpenTelemetry (Phase 4), PyPI and public releases (Phase 5) and multi-host (Phase 6) are planned. The npm installer/launcher is included. See [the task backlog](docs/development/backlog.md).
+> **Project status:** Phase 1 (local system-monitoring MVP) and Docker monitoring (Phase 4 slice) are implemented and tested. A Prometheus integration slice is also implemented: Prometheus-compatible datasources, direct exporter scraping, Grafana dashboard JSON import and terminal conversion, TUI dashboard view and export. Logs/alerting (Phase 3), Kubernetes/OpenTelemetry (Phase 4), PyPI and public releases (Phase 5) and multi-host (Phase 6) are planned. The npm installer/launcher is included. See [the task backlog](docs/development/backlog.md).
 
 ## Features in this build
 
@@ -17,8 +17,11 @@ devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, proc
   - Uptime, hostname, OS, kernel and architecture
   - Process table: PID, name, user, CPU %, memory, memory %, thread count where available, state, runtime
 - **Docker monitoring** through the Docker Engine API (read-only GET requests) over the default host socket `/var/run/docker.sock` (or `DOCKER_HOST`, a Windows named pipe, `tcp://` or `http://`): containers and states, health, restarts, CPU %, memory used/limit/%, network and block I/O totals, ports, mounts, networks and on-demand container logs. Missing daemon, inaccessible socket and permission errors are shown clearly. Enabled by default; disable with `collectors.docker.enabled=false`.
+- **Prometheus and datasource integration**: register Prometheus-compatible datasources (`http`/`https`, custom ports and base paths, basic/bearer auth through environment variables, custom headers, timeouts, custom CA), run instant and range PromQL queries (`query`), and inspect server version and health. See [observability operations](docs/operations/observability.md).
+- **Exporter integration**: register standard exporters (node-exporter, cAdvisor, blackbox, PostgreSQL, MySQL, Redis, NGINX, HAProxy, Docker, Kubernetes, custom), parse `/metrics` exposition text, detect metric families and labels, and scrape directly. Exporters already scraped by a Prometheus datasource are marked and refused unless `--direct` is passed.
+- **Grafana dashboard import**: import Grafana JSON dashboards into a normalized internal model, resolve datasource UIDs (explicit mapping or interactive prompt), show a compatibility report, run individual panels, open dashboards in the TUI, generate reusable shell commands, and export native or Grafana-compatible JSON. Unsupported elements are reported, never silently dropped.
 - **Interactive Ratatui TUI** with dark/light theme, responsive layout, small-terminal handling, ASCII fallback, sparkline history and clear loading/stale/error states.
-- **Views:** `1` Overview, `2` System, `4` Processes, `5` Docker, `0` Settings, plus Help, Process detail and Container detail + logs overlays.
+- **Views:** `1` Overview, `2` System, `4` Processes, `5` Docker, `6` Dashboard, `0` Settings, plus Help, Process detail, Container detail + logs and Dashboard panel detail overlays.
 - **Collector abstraction and registry** with fault isolation: a failed or unavailable collector never crashes the app; it is shown as `DEGRADED` or `UNAVAILABLE` with an error summary and last success time.
 - **Configuration** in YAML at `~/.config/devop-loss/config.yaml`, with validation, environment-variable overrides, `config init/validate/show`, and secret redaction.
 - **Non-interactive CLI** with human-readable tables and stable JSON output (`--output json`).
@@ -160,6 +163,10 @@ Global options:
 | `config show` | Effective configuration with secrets redacted | no | yes |
 | `doctor` | Check config, TTY, collector and platform support | no | yes |
 | `version` | Print version | no | yes |
+| `datasource list/add/remove/inspect/test/set-default` | Manage Prometheus-compatible datasources | no | most commands |
+| `exporter list/add/remove/inspect/test/scrape [--direct]` | Manage and scrape Prometheus exporters | no | most commands |
+| `query --datasource NAME --expr PROMQL [--start --end --step]` | Run instant or range PromQL queries | no | yes |
+| `dashboard list/import/export/show/inspect/generate-cli/panel/open` | Manage, render, export and open imported dashboards | `open` only | most commands |
 | `logs [--follow]` | Planned (Phase 3) — exits with code 3 | no | no |
 | `alerts` | Planned (Phase 3) — exits with code 3 | no | no |
 
@@ -207,6 +214,46 @@ docker.container.network.received_bytes_total, transmitted_bytes_total{name,imag
 docker.container.block.read_bytes_total, written_bytes_total{name,image,state}
 docker.container.restarts, pids{name,image,state}
 ```
+
+## Prometheus, exporters and Grafana dashboards
+
+```bash
+# Register and test a Prometheus server (secret comes from an environment variable)
+export PROMETHEUS_TOKEN=your-secret-token
+devop-loss datasource add --name prometheus-prod --url https://prometheus.example.com \
+  --auth-type bearer --token-env PROMETHEUS_TOKEN
+devop-loss datasource test prometheus-prod
+
+# Query PromQL (instant or range)
+devop-loss query --datasource prometheus-prod --expr 'up' --output json
+devop-loss query --datasource prometheus-prod --expr 'up' --start -15m --step 30s
+
+# Register a direct exporter and scrape it
+devop-loss exporter add --name node-exporter --type node-exporter \
+  --url http://192.168.1.10:9100/metrics
+devop-loss exporter test node-exporter
+
+# Import a Grafana dashboard, inspect compatibility, open it in the TUI
+devop-loss dashboard import ./grafana-dashboard.json \
+  --map-datasource grafana-prom=prometheus-prod --non-interactive
+devop-loss dashboard inspect node-exporter-full
+devop-loss dashboard open node-exporter-full
+
+# Run one panel, or generate a reusable shell script (never contains secrets)
+devop-loss dashboard panel node-exporter-full cpu-usage
+devop-loss dashboard generate-cli node-exporter-full --output-file ./node-exporter.sh
+
+# Export a stored dashboard (native or Grafana-compatible subset)
+devop-loss dashboard export node-exporter-full --format grafana --output-file ./node-exporter.json
+```
+
+Notes:
+
+- `--output-file` is used by `dashboard export` and `dashboard generate-cli` because the global `--output table|json` option selects the output format.
+- `datasource add` and `exporter add` work non-interactively with flags or interactively when the required values are omitted. Secrets use `--token-env`, `--password-env` or `--username-env`; values are redacted from logs, errors, JSON output and generated scripts.
+- Datasources and exporters can also be configured in `config.yaml` (see `examples/config.yaml`). TLS verification is enabled by default; custom CA certificates are configured explicitly.
+- The TUI dashboard view (`6`) uses `←→↑↓` or `hjkl` to move between panels, `Enter` for panel details, `t` to change the time range, `v` to change dashboard variables, `d` to switch datasource, `[`/`]` to switch dashboards and `r` to refresh. Query errors and loading states are shown per panel.
+- Grafana support is a documented subset, not full Grafana compatibility: `stat`, `gauge`, `timeseries`, `barchart`, `table` and `text` panels are supported; `bargauge`, legacy `graph`, `histogram`, `heatmap`, `logs` and `status-history` are partial; `piechart`, `radialbar`, `nodeGraph`, `sankey`, `geomap` and `canvas` are reported as unsupported and shown as value lists. `dashboard inspect` prints the full matrix. See [docs/operations/observability.md](docs/operations/observability.md).
 
 ## Configuration
 
@@ -277,6 +324,8 @@ Enabling an integration that is not implemented in this build (Kubernetes, Prome
 | `DEVOP_LOSS_LOGS_ENABLED` | `logs.enabled` |
 | `DEVOP_LOSS_ALERTS_ENABLED` | `alerts.enabled` |
 | `DEVOP_LOSS_LOG_LEVEL` | Tracing filter (default `warn`) |
+| `DEVOP_LOSS_DASHBOARDS_DIR` | Directory of imported dashboards (default `~/.config/devop-loss/dashboards`) |
+| `PROMETHEUS_TOKEN` (example) | Secret referenced by `auth.token_env` / `--token-env` in datasource or exporter configuration |
 
 Secret-looking configuration keys (password, token, secret, credential, API key, authorization, etc.) are always replaced with `[REDACTED]` by `config show` and are redacted in error text. `config init` sets file permissions to `0600` on Unix.
 
@@ -373,7 +422,7 @@ CI runs formatting, Clippy (`-D warnings`), tests and a release build on Linux, 
 
 ## Roadmap
 
-- **Phase 2** — Prometheus scraping/parsing, external Prometheus queries, metrics explorer, time-series panels, local history storage.
+- **Phase 2** — Prometheus API client, datasources, exporters, Grafana dashboard import/TUI/export are implemented; metrics explorer refinements and local history storage remain.
 - **Phase 3** — Logs explorer (files, journald, container/pod logs), native alert engine with lifecycle and webhooks.
 - **Phase 4** — Docker monitoring is implemented; Kubernetes (monitoring only) and OpenTelemetry interoperability remain.
 - **Phase 5** — Cross-platform releases, checksums, GHCR multi-arch images, npm publishing workflow (package included), PyPI launcher.

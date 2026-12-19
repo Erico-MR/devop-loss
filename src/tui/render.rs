@@ -11,6 +11,7 @@ use crate::app::{App, Overlay, ProcessSortField, View};
 use crate::collectors::docker::DockerContainer;
 use crate::collectors::system::{DiskInfo, NetworkInfo, ProcessInfo};
 use crate::core::{CollectorHealth, HealthState};
+use crate::dashboard::{PanelState, render_panel_body, render_panel_detail};
 use crate::format::{
     format_bar, format_bytes, format_duration, format_percent, format_rate, format_sparkline,
     format_sparkline_scaled, truncate,
@@ -43,6 +44,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         View::System => render_system(frame, chunks[1], app, &theme),
         View::Processes => render_processes(frame, chunks[1], app, &theme),
         View::Docker => render_docker(frame, chunks[1], app, &theme),
+        View::Dashboard => render_dashboard(frame, chunks[1], app, &theme),
         View::Settings => render_settings(frame, chunks[1], app, &theme),
     }
     render_footer(frame, chunks[2], app, &theme);
@@ -52,6 +54,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
             Overlay::Help => render_help(frame, area, app, &theme),
             Overlay::ProcessDetail => render_process_detail(frame, area, app, &theme),
             Overlay::ContainerDetail => render_container_detail(frame, area, app, &theme),
+            Overlay::DashboardPanelDetail => {
+                render_dashboard_panel_detail(frame, area, app, &theme)
+            }
         }
     }
 }
@@ -158,6 +163,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         View::System,
         View::Processes,
         View::Docker,
+        View::Dashboard,
         View::Settings,
     ] {
         let active = app.view == view;
@@ -225,10 +231,13 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     };
 
     let view_hints = match app.view {
-        View::Overview => "  1 Overview  2 System  4 Processes  5 Docker  0 Settings",
+        View::Overview => "  1 Overview  2 System  4 Processes  5 Docker  6 Dashboard  0 Settings",
         View::System => "  ↑↓ Scroll focused panel",
         View::Processes => "  ↑↓ Select  c/m/s Sort  / Filter  Enter Details",
         View::Docker => "  ↑↓ Select  / Filter  Enter Details & logs",
+        View::Dashboard => {
+            "  ←→↑↓ Select  Enter Details  t Range  v Variable  d Datasource  [ ] Dashboard"
+        }
         View::Settings => "  ↑↓ Scroll",
     };
     let hints = format!(
@@ -1778,13 +1787,241 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
     horizontal[1]
 }
 
+fn render_dashboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    let Some(dashboard) = app.current_dashboard() else {
+        render_panel(
+            frame,
+            area,
+            "Dashboard",
+            true,
+            theme,
+            vec![
+                Line::from(Span::styled(
+                    " No imported dashboards.",
+                    Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    " Import a Grafana dashboard JSON with:",
+                    muted_style(theme),
+                )),
+                Line::from(Span::styled(
+                    "   devop-loss dashboard import ./grafana-dashboard.json",
+                    Style::default().fg(theme.accent),
+                )),
+                Line::from(Span::styled(
+                    " Then press 6 (or run `devop-loss dashboard open <name>`).",
+                    muted_style(theme),
+                )),
+            ],
+            0,
+        );
+        return;
+    };
+    let ordered = dashboard.ordered_panels();
+    if ordered.is_empty() {
+        render_panel(
+            frame,
+            area,
+            &dashboard.title,
+            true,
+            theme,
+            vec![Line::from(Span::styled(
+                " This dashboard has no panels.",
+                muted_style(theme),
+            ))],
+            0,
+        );
+        return;
+    }
+
+    let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+    let variables: Vec<String> = dashboard
+        .variables
+        .iter()
+        .map(|variable| {
+            let value = app
+                .dashboard_variable_overrides
+                .get(&variable.name)
+                .cloned()
+                .unwrap_or_else(|| variable.value());
+            format!("${}={value}", variable.name)
+        })
+        .collect();
+    let meta = format!(
+        " {} · range last {} · datasource: {} · {}{}",
+        truncate(&dashboard.title, 32),
+        app.dashboard_range.lookback(),
+        app.dashboard_datasource_override
+            .as_deref()
+            .unwrap_or("dashboard mapping"),
+        if variables.is_empty() {
+            "no variables".to_string()
+        } else {
+            truncate(&variables.join(" "), 48)
+        },
+        if app.dashboard_loading {
+            " · refreshing..."
+        } else {
+            ""
+        }
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(meta, muted_style(theme)))).style(base_style(theme)),
+        chunks[0],
+    );
+
+    // Group panels by Grafana grid row (top-to-bottom) and split each row
+    // horizontally according to panel widths (24-column grid).
+    let mut rows: Vec<(u32, Vec<&crate::dashboard::DashboardPanel>)> = Vec::new();
+    for panel in &ordered {
+        let grid = panel.grid.sanitized();
+        match rows.last_mut() {
+            Some((y, panels)) if *y == grid.y => panels.push(panel),
+            _ => rows.push((grid.y, vec![panel])),
+        }
+    }
+    let row_heights: Vec<u32> = rows
+        .iter()
+        .map(|(_, panels)| {
+            panels
+                .iter()
+                .map(|panel| panel.grid.sanitized().h)
+                .max()
+                .unwrap_or(1)
+        })
+        .collect();
+    let total_height: u32 = row_heights.iter().sum::<u32>().max(1);
+    let row_constraints: Vec<Constraint> = row_heights
+        .iter()
+        .map(|height| Constraint::Ratio(*height, total_height))
+        .collect();
+    let row_areas = Layout::vertical(row_constraints).split(chunks[1]);
+    let selected_id = ordered
+        .get(app.dashboard_panel_index)
+        .map(|panel| panel.id.clone());
+
+    for ((_, panels), row_area) in rows.iter().zip(row_areas.iter()) {
+        let widths: Vec<u32> = panels
+            .iter()
+            .map(|panel| panel.grid.sanitized().w)
+            .collect();
+        let total_width: u32 = widths.iter().sum::<u32>().max(1);
+        let column_constraints: Vec<Constraint> = widths
+            .iter()
+            .map(|width| Constraint::Ratio(*width, total_width))
+            .collect();
+        let column_areas = Layout::horizontal(column_constraints).split(*row_area);
+        for (panel, column_area) in panels.iter().zip(column_areas.iter()) {
+            let focused = selected_id.as_deref() == Some(panel.id.as_str());
+            let title = format!("{} · {}", truncate(&panel.title, 28), panel.kind.label());
+            let block = panel_block(&title, focused, theme);
+            let inner = block.inner(*column_area);
+            frame.render_widget(block, *column_area);
+            let result = app.dashboard_result(&panel.id);
+            let is_error = result.is_some_and(|r| r.state == PanelState::Error);
+            let lines: Vec<Line<'static>> = match result {
+                Some(result) => render_panel_body(
+                    panel,
+                    result,
+                    inner.width.max(4) as usize,
+                    inner.height.max(1) as usize,
+                    app.config.app.unicode,
+                )
+                .into_iter()
+                .map(|line| {
+                    let style = if is_error {
+                        Style::default().fg(theme.critical)
+                    } else {
+                        Style::default().fg(theme.fg)
+                    };
+                    Line::from(Span::styled(line, style))
+                })
+                .collect(),
+                None => vec![Line::from(Span::styled(
+                    "Not loaded yet",
+                    muted_style(theme),
+                ))],
+            };
+            frame.render_widget(Paragraph::new(lines).style(base_style(theme)), inner);
+        }
+    }
+}
+
+fn render_dashboard_panel_detail(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
+    let rect = centered_rect(84, 86, area);
+    frame.render_widget(Clear, rect);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    match app.selected_dashboard_panel() {
+        Some(panel) => {
+            let result = app.dashboard_result(&panel.id);
+            for line in render_panel_detail(panel, result) {
+                lines.push(Line::from(Span::styled(
+                    format!(" {line}"),
+                    Style::default().fg(theme.fg),
+                )));
+            }
+            if let Some(result) = result {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    format!(" Result ({})", result.state.label()),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                let body = render_panel_body(
+                    panel,
+                    result,
+                    rect.width.saturating_sub(4) as usize,
+                    16,
+                    app.config.app.unicode,
+                );
+                for line in body {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {line}"),
+                        Style::default().fg(if result.state == PanelState::Error {
+                            theme.critical
+                        } else {
+                            theme.fg
+                        }),
+                    )));
+                }
+                for warning in &result.warnings {
+                    lines.push(Line::from(Span::styled(
+                        format!("  warning: {warning}"),
+                        Style::default().fg(theme.warning),
+                    )));
+                }
+            }
+        }
+        None => lines.push(Line::from(" No panel selected")),
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.accent))
+        .title(Line::from(Span::styled(
+            " Dashboard panel · PromQL · result ",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )));
+    let paragraph = Paragraph::new(lines)
+        .style(base_style(theme))
+        .block(block)
+        .scroll((app.scroll.min(u16::MAX as usize) as u16, 0));
+    frame.render_widget(paragraph, rect);
+}
+
 fn render_help(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let rect = centered_rect(78, 86, area);
     frame.render_widget(Clear, rect);
     let rows = [
         (
-            "1 / 2 / 4 / 5 / 0",
-            "Overview / System / Processes / Docker / Settings",
+            "1 / 2 / 4 / 5 / 6 / 0",
+            "Overview / System / Processes / Docker / Dashboard / Settings",
+        ),
+        (
+            "t / v / d / [ ]",
+            "Dashboard: time range / variable / datasource / switch dashboard",
         ),
         ("Tab / Shift+Tab", "Move focus between panels"),
         ("↑ ↓ / k j", "Move selection or scroll focused panel"),
@@ -1811,7 +2048,7 @@ fn render_help(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        " Available views in this build: 1 Overview, 2 System, 4 Processes, 5 Docker, 0 Settings.",
+        " Available views: 1 Overview, 2 System, 4 Processes, 5 Docker, 6 Dashboard, 0 Settings.",
         muted_style(theme),
     )));
     if app.used_defaults {

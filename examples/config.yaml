@@ -37,3 +37,33 @@ logs:
 alerts:
   enabled: true
   evaluation_interval: 15s
+
+# Prometheus-compatible datasources (managed with `devop-loss datasource ...`)
+datasources: []
+# datasources:
+#   - name: production-prometheus
+#     type: prometheus
+#     url: http://prometheus:9090
+#     enabled: true
+#   - name: prometheus-prod
+#     type: prometheus
+#     url: https://prometheus.example.com
+#     is_default: true
+#     access: proxy
+#     auth:
+#       type: bearer
+#       token_env: PROMETHEUS_TOKEN
+
+# Prometheus exporters (managed with `devop-loss exporter ...`)
+exporters: []
+# exporters:
+#   - name: node-exporter-production
+#     type: prometheus-exporter
+#     url: http://192.168.1.10:9100/metrics
+#     enabled: true
+#     scrape_interval: 15s
+#   - name: redis-exporter
+#     type: prometheus-exporter
+#     url: http://redis-exporter:9121/metrics
+#     enabled: true
+#     scrape_interval: 30s

@@ -1,5 +1,6 @@
 //! Application state and keyboard handling, independent from terminal I/O.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +15,18 @@ use crate::config::{Config, Timezone};
 use crate::core::{
     AppError, CollectionOutcome, CollectorContext, CollectorHealth, CollectorRegistry, HealthState,
 };
+use crate::dashboard::{Dashboard, DashboardPanel, DashboardRangePreset, PanelResult, PanelState};
+use crate::datasources::DatasourceRegistry;
+use crate::integrations::prometheus::TimeRange;
 use crate::metrics::HistoryStore;
+
+/// Parameters needed to execute the current dashboard off the UI thread.
+pub type DashboardRequest = (
+    Dashboard,
+    TimeRange,
+    BTreeMap<String, String>,
+    Option<String>,
+);
 
 pub const HISTORY_POINTS: usize = 120;
 pub const HISTORY_SERIES: usize = 256;
@@ -26,6 +38,7 @@ pub enum View {
     System,
     Processes,
     Docker,
+    Dashboard,
     Settings,
 }
 
@@ -36,6 +49,7 @@ impl View {
             View::System => "System",
             View::Processes => "Processes",
             View::Docker => "Docker",
+            View::Dashboard => "Dashboard",
             View::Settings => "Settings",
         }
     }
@@ -46,6 +60,7 @@ impl View {
             View::System => '2',
             View::Processes => '4',
             View::Docker => '5',
+            View::Dashboard => '6',
             View::Settings => '0',
         }
     }
@@ -56,6 +71,7 @@ impl View {
             View::System => 4,
             View::Processes => 1,
             View::Docker => 1,
+            View::Dashboard => 1,
             View::Settings => 1,
         }
     }
@@ -66,6 +82,7 @@ pub enum Overlay {
     Help,
     ProcessDetail,
     ContainerDetail,
+    DashboardPanelDetail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +151,15 @@ pub struct App {
     pub focus: usize,
     pub scroll: usize,
     pub status_message: Option<String>,
+    pub datasource_registry: Arc<DatasourceRegistry>,
+    pub dashboards: Vec<Dashboard>,
+    pub dashboard_index: usize,
+    pub dashboard_panel_index: usize,
+    pub dashboard_results: Vec<PanelResult>,
+    pub dashboard_range: DashboardRangePreset,
+    pub dashboard_variable_overrides: BTreeMap<String, String>,
+    pub dashboard_datasource_override: Option<String>,
+    pub dashboard_loading: bool,
 }
 
 impl App {
@@ -185,6 +211,7 @@ impl App {
         for id in registry.ids() {
             health.push(CollectorHealth::starting(id));
         }
+        let datasource_registry = Arc::new(DatasourceRegistry::from_config(&config.datasources));
         Self {
             config,
             config_path,
@@ -219,6 +246,202 @@ impl App {
             focus: 0,
             scroll: 0,
             status_message: None,
+            datasource_registry,
+            dashboards: Vec::new(),
+            dashboard_index: 0,
+            dashboard_panel_index: 0,
+            dashboard_results: Vec::new(),
+            dashboard_range: DashboardRangePreset::H1,
+            dashboard_variable_overrides: BTreeMap::new(),
+            dashboard_datasource_override: None,
+            dashboard_loading: false,
+        }
+    }
+
+    /// Replaces the loaded dashboards (stored dashboards or test fixtures).
+    pub fn set_dashboards(&mut self, dashboards: Vec<Dashboard>) {
+        self.dashboards = dashboards;
+        if self.dashboard_index >= self.dashboards.len() {
+            self.dashboard_index = 0;
+        }
+        self.reset_dashboard_state();
+    }
+
+    fn reset_dashboard_state(&mut self) {
+        self.dashboard_panel_index = 0;
+        self.dashboard_results = self
+            .dashboards
+            .get(self.dashboard_index)
+            .map(pending_results)
+            .unwrap_or_default();
+        self.dashboard_variable_overrides.clear();
+        self.dashboard_datasource_override = None;
+        self.dashboard_loading = false;
+    }
+
+    /// Opens a stored dashboard in the Dashboard view.
+    pub fn open_dashboard_index(&mut self, index: usize) {
+        if index >= self.dashboards.len() {
+            return;
+        }
+        self.dashboard_index = index;
+        self.view = View::Dashboard;
+        self.focus = 0;
+        self.scroll = 0;
+        self.reset_dashboard_state();
+        self.mark_dashboard_reload();
+    }
+
+    pub fn current_dashboard(&self) -> Option<&Dashboard> {
+        self.dashboards.get(self.dashboard_index)
+    }
+
+    /// Selected panel in grid order (top-to-bottom, left-to-right).
+    pub fn selected_dashboard_panel(&self) -> Option<&DashboardPanel> {
+        let dashboard = self.current_dashboard()?;
+        let index = self.dashboard_panel_index;
+        dashboard.ordered_panels().into_iter().nth(index)
+    }
+
+    pub fn current_time_range(&self) -> TimeRange {
+        TimeRange::from_lookback(self.dashboard_range.lookback(), None, Utc::now()).unwrap_or_else(
+            |_| TimeRange {
+                start: Utc::now() - chrono::Duration::hours(1),
+                end: Utc::now(),
+                step: "36s".to_string(),
+            },
+        )
+    }
+
+    /// Marks every current panel as loading and asks the event loop to refresh.
+    pub fn mark_dashboard_reload(&mut self) {
+        let Some(dashboard) = self.current_dashboard().cloned() else {
+            return;
+        };
+        let previous = std::mem::take(&mut self.dashboard_results);
+        self.dashboard_results = dashboard
+            .ordered_panels()
+            .into_iter()
+            .map(|panel| {
+                let mut result = PanelResult {
+                    panel_id: panel.id.clone(),
+                    panel_title: panel.title.clone(),
+                    state: PanelState::Loading,
+                    datasource: panel.datasource.clone(),
+                    ..PanelResult::default()
+                };
+                if let Some(old) = previous.iter().find(|r| r.panel_id == panel.id) {
+                    result.datasource = old.datasource.clone();
+                }
+                result
+            })
+            .collect();
+        self.dashboard_loading = true;
+    }
+
+    pub fn take_dashboard_loading(&mut self) -> bool {
+        std::mem::take(&mut self.dashboard_loading)
+    }
+
+    /// Snapshot of everything needed to execute the current dashboard off the
+    /// UI thread.
+    pub fn dashboard_request(&self) -> Option<DashboardRequest> {
+        let dashboard = self.current_dashboard()?.clone();
+        Some((
+            dashboard,
+            self.current_time_range(),
+            self.dashboard_variable_overrides.clone(),
+            self.dashboard_datasource_override.clone(),
+        ))
+    }
+
+    pub fn set_dashboard_results(&mut self, results: Vec<PanelResult>) {
+        self.dashboard_results = results;
+        self.dashboard_loading = false;
+    }
+
+    pub fn dashboard_result(&self, panel_id: &str) -> Option<&PanelResult> {
+        self.dashboard_results
+            .iter()
+            .find(|result| result.panel_id == panel_id)
+    }
+
+    /// Cycle the first variable that has selectable options.
+    fn cycle_dashboard_variable(&mut self) {
+        let Some(dashboard) = self.current_dashboard().cloned() else {
+            return;
+        };
+        let Some(variable) = dashboard
+            .variables
+            .iter()
+            .find(|v| !v.options.is_empty() || !v.current.is_empty())
+        else {
+            self.set_status("This dashboard has no selectable variables");
+            return;
+        };
+        let candidates = if variable.options.is_empty() {
+            variable.current.clone()
+        } else {
+            variable.options.clone()
+        };
+        let current = self
+            .dashboard_variable_overrides
+            .get(&variable.name)
+            .cloned()
+            .unwrap_or_else(|| variable.value());
+        let position = candidates
+            .iter()
+            .position(|candidate| candidate == &current)
+            .map(|index| (index + 1) % candidates.len())
+            .unwrap_or(0);
+        let next = candidates[position].clone();
+        self.dashboard_variable_overrides
+            .insert(variable.name.clone(), next.clone());
+        self.set_status(format!("${}={next}", variable.name));
+        self.mark_dashboard_reload();
+    }
+
+    /// Cycle between the default datasource resolution and each configured
+    /// datasource (for panels whose mapping allows it).
+    fn cycle_dashboard_datasource(&mut self) {
+        let mut names: Vec<String> = self
+            .datasource_registry
+            .datasources()
+            .iter()
+            .filter(|ds| ds.enabled)
+            .map(|ds| ds.name.clone())
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            self.set_status("No datasource configured; add one with `devop-loss datasource add`");
+            return;
+        }
+        let next = match &self.dashboard_datasource_override {
+            None => Some(names[0].clone()),
+            Some(current) => {
+                let position = names.iter().position(|name| name == current);
+                match position {
+                    Some(index) if index + 1 < names.len() => Some(names[index + 1].clone()),
+                    _ => None,
+                }
+            }
+        };
+        self.dashboard_datasource_override = next.clone();
+        match &next {
+            Some(name) => self.set_status(format!("Datasource override: {name}")),
+            None => self.set_status("Datasource override cleared (dashboard mapping)"),
+        }
+        self.mark_dashboard_reload();
+    }
+
+    fn switch_to_dashboard_view(&mut self) {
+        self.switch_view(View::Dashboard);
+        if self.dashboards.is_empty() {
+            self.set_status("No imported dashboards. Run `devop-loss dashboard import <file>`. ");
+            self.dashboard_results.clear();
+        } else {
+            self.reset_dashboard_state();
+            self.mark_dashboard_reload();
         }
     }
 
@@ -537,20 +760,45 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
                 KeyCode::Char('?') => self.overlay = None,
                 KeyCode::Enter
-                    if matches!(overlay, Overlay::ProcessDetail | Overlay::ContainerDetail) =>
+                    if matches!(
+                        overlay,
+                        Overlay::ProcessDetail
+                            | Overlay::ContainerDetail
+                            | Overlay::DashboardPanelDetail
+                    ) =>
                 {
                     self.overlay = None
                 }
-                KeyCode::Up | KeyCode::Char('k') if overlay == Overlay::ContainerDetail => {
+                KeyCode::Up | KeyCode::Char('k')
+                    if matches!(
+                        overlay,
+                        Overlay::ContainerDetail | Overlay::DashboardPanelDetail
+                    ) =>
+                {
                     self.scroll = self.scroll.saturating_sub(1);
                 }
-                KeyCode::Down | KeyCode::Char('j') if overlay == Overlay::ContainerDetail => {
+                KeyCode::Down | KeyCode::Char('j')
+                    if matches!(
+                        overlay,
+                        Overlay::ContainerDetail | Overlay::DashboardPanelDetail
+                    ) =>
+                {
                     self.scroll = self.scroll.saturating_add(1);
                 }
-                KeyCode::PageUp if overlay == Overlay::ContainerDetail => {
+                KeyCode::PageUp
+                    if matches!(
+                        overlay,
+                        Overlay::ContainerDetail | Overlay::DashboardPanelDetail
+                    ) =>
+                {
                     self.scroll = self.scroll.saturating_sub(10);
                 }
-                KeyCode::PageDown if overlay == Overlay::ContainerDetail => {
+                KeyCode::PageDown
+                    if matches!(
+                        overlay,
+                        Overlay::ContainerDetail | Overlay::DashboardPanelDetail
+                    ) =>
+                {
                     self.scroll = self.scroll.saturating_add(10);
                 }
                 KeyCode::Char('r') if overlay == Overlay::ContainerDetail => {
@@ -648,19 +896,42 @@ impl App {
             KeyCode::Char('2') => self.switch_view(View::System),
             KeyCode::Char('4') => self.switch_view(View::Processes),
             KeyCode::Char('5') => self.switch_view(View::Docker),
+            KeyCode::Char('6') => self.switch_to_dashboard_view(),
             KeyCode::Char('0') => self.switch_view(View::Settings),
-            KeyCode::Char(_digit @ ('3' | '6' | '7' | '8' | '9')) => {
+            KeyCode::Char(_digit @ ('3' | '7' | '8' | '9')) => {
                 self.set_status("That view is not available in this build (see README roadmap)");
             }
             KeyCode::Tab => {
-                let count = self.view.panel_count();
-                self.focus = (self.focus + 1) % count;
-                self.scroll = 0;
+                if self.view == View::Dashboard {
+                    let len = self
+                        .current_dashboard()
+                        .map(|d| d.panels.len())
+                        .unwrap_or(0);
+                    if len > 0 {
+                        self.dashboard_panel_index = (self.dashboard_panel_index + 1) % len;
+                    }
+                    self.scroll = 0;
+                } else {
+                    let count = self.view.panel_count();
+                    self.focus = (self.focus + 1) % count;
+                    self.scroll = 0;
+                }
             }
             KeyCode::BackTab => {
-                let count = self.view.panel_count();
-                self.focus = (self.focus + count - 1) % count;
-                self.scroll = 0;
+                if self.view == View::Dashboard {
+                    let len = self
+                        .current_dashboard()
+                        .map(|d| d.panels.len())
+                        .unwrap_or(0);
+                    if len > 0 {
+                        self.dashboard_panel_index = (self.dashboard_panel_index + len - 1) % len;
+                    }
+                    self.scroll = 0;
+                } else {
+                    let count = self.view.panel_count();
+                    self.focus = (self.focus + count - 1) % count;
+                    self.scroll = 0;
+                }
             }
             KeyCode::Esc => {
                 if self.view == View::Processes && !self.process_filter.is_empty() {
@@ -766,6 +1037,59 @@ impl App {
                 }
                 _ => {}
             },
+            View::Dashboard => match key.code {
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::Left | KeyCode::Char('h') => {
+                    self.dashboard_panel_index = self.dashboard_panel_index.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Right | KeyCode::Char('l') => {
+                    let len = self
+                        .current_dashboard()
+                        .map(|dashboard| dashboard.panels.len())
+                        .unwrap_or(0);
+                    if self.dashboard_panel_index + 1 < len {
+                        self.dashboard_panel_index += 1;
+                    }
+                }
+                KeyCode::Home => self.dashboard_panel_index = 0,
+                KeyCode::End => {
+                    let len = self
+                        .current_dashboard()
+                        .map(|dashboard| dashboard.panels.len())
+                        .unwrap_or(0);
+                    self.dashboard_panel_index = len.saturating_sub(1);
+                }
+                KeyCode::Enter if self.selected_dashboard_panel().is_some() => {
+                    self.scroll = 0;
+                    self.overlay = Some(Overlay::DashboardPanelDetail);
+                }
+                KeyCode::Char('t') => {
+                    self.dashboard_range = self.dashboard_range.next();
+                    self.set_status(format!(
+                        "Time range: last {}",
+                        self.dashboard_range.lookback()
+                    ));
+                    self.mark_dashboard_reload();
+                }
+                KeyCode::Char('v') => self.cycle_dashboard_variable(),
+                KeyCode::Char('d') => self.cycle_dashboard_datasource(),
+                KeyCode::Char('[') => {
+                    if self.dashboard_index > 0 {
+                        let index = self.dashboard_index - 1;
+                        self.open_dashboard_index(index);
+                    } else {
+                        self.set_status("First dashboard");
+                    }
+                }
+                KeyCode::Char(']') => {
+                    if self.dashboard_index + 1 < self.dashboards.len() {
+                        let index = self.dashboard_index + 1;
+                        self.open_dashboard_index(index);
+                    } else {
+                        self.set_status("Last dashboard");
+                    }
+                }
+                _ => {}
+            },
             View::System | View::Settings => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.scroll = self.scroll.saturating_sub(1);
@@ -785,6 +1109,20 @@ impl App {
             View::Overview => {}
         }
     }
+}
+
+fn pending_results(dashboard: &Dashboard) -> Vec<PanelResult> {
+    dashboard
+        .ordered_panels()
+        .into_iter()
+        .map(|panel| PanelResult {
+            panel_id: panel.id.clone(),
+            panel_title: panel.title.clone(),
+            state: PanelState::Pending,
+            datasource: panel.datasource.clone(),
+            ..PanelResult::default()
+        })
+        .collect()
 }
 
 fn cap_processes(processes: &mut Vec<ProcessInfo>) {
@@ -1085,6 +1423,53 @@ mod tests {
         assert!(entry.buffer.len() <= HISTORY_POINTS);
         assert_eq!(entry.buffer.len(), HISTORY_POINTS);
         assert!(app.health[0].samples_collected as usize >= HISTORY_POINTS);
+    }
+
+    #[test]
+    fn dashboard_view_supports_navigation_and_controls() {
+        let registry = crate::datasources::DatasourceRegistry::from_config(&[]);
+        let options = crate::integrations::grafana::importer::ImportOptions::default();
+        let (dashboard, _) = crate::integrations::grafana::importer::import_grafana_text(
+            crate::integrations::grafana::importer::fixture(),
+            &registry,
+            &options,
+        )
+        .unwrap();
+        let mut app = test_app();
+        app.set_dashboards(vec![dashboard.clone(), dashboard]);
+        app.handle_key(key(KeyCode::Char('6')));
+        assert_eq!(app.view, View::Dashboard);
+        assert!(!app.dashboard_results.is_empty());
+        assert_eq!(app.dashboard_index, 0);
+
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.dashboard_panel_index, 1);
+        app.handle_key(key(KeyCode::Char('k')));
+        assert_eq!(app.dashboard_panel_index, 0);
+
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.overlay, Some(Overlay::DashboardPanelDetail));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.overlay, None);
+
+        let range = app.dashboard_range;
+        app.handle_key(key(KeyCode::Char('t')));
+        assert_ne!(app.dashboard_range, range);
+        assert!(!app.dashboard_results.is_empty());
+
+        let overrides = app.dashboard_variable_overrides.clone();
+        app.handle_key(key(KeyCode::Char('v')));
+        assert_ne!(app.dashboard_variable_overrides, overrides);
+
+        app.handle_key(key(KeyCode::Char(']')));
+        assert_eq!(app.dashboard_index, 1);
+        app.handle_key(key(KeyCode::Char('[')));
+        assert_eq!(app.dashboard_index, 0);
+
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Char('r'))),
+            AppAction::Refresh
+        ));
     }
 
     #[test]

@@ -11,6 +11,7 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::{AppError, is_sensitive_key, redact_text};
+use crate::datasources::config::{DatasourceConfig, ExporterConfig};
 
 /// Human-readable duration such as `2s`, `500ms`, `15m`, `7d`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +196,10 @@ pub struct Config {
     pub collectors: CollectorsConfig,
     pub logs: LogsConfig,
     pub alerts: AlertsConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasources: Vec<DatasourceConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exporters: Vec<ExporterConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -503,6 +508,59 @@ impl Config {
             }
         }
 
+        let mut datasource_names = std::collections::BTreeSet::new();
+        let mut default_count = 0usize;
+        for (index, datasource) in self.datasources.iter().enumerate() {
+            let label = if datasource.name.trim().is_empty() {
+                format!("datasources[{index}]")
+            } else {
+                format!("datasources.`{}`", datasource.name.trim())
+            };
+            for message in datasource.validate() {
+                messages.push(format!("{label}: {message}"));
+            }
+            if datasource.is_default {
+                default_count += 1;
+                if !datasource.enabled {
+                    messages.push(format!("{label}: the default datasource must be enabled"));
+                }
+            }
+            let name = datasource.name.trim();
+            if !name.is_empty() && !datasource_names.insert(name.to_string()) {
+                messages.push(format!("{label}: duplicate datasource name"));
+            }
+        }
+        if default_count > 1 {
+            messages.push("datasources: only one datasource can be is_default".into());
+        }
+
+        let mut exporter_names = std::collections::BTreeSet::new();
+        for (index, exporter) in self.exporters.iter().enumerate() {
+            let label = if exporter.name.trim().is_empty() {
+                format!("exporters[{index}]")
+            } else {
+                format!("exporters.`{}`", exporter.name.trim())
+            };
+            for message in exporter.validate() {
+                messages.push(format!("{label}: {message}"));
+            }
+            let name = exporter.name.trim();
+            if !name.is_empty() && !exporter_names.insert(name.to_string()) {
+                messages.push(format!("{label}: duplicate exporter name"));
+            }
+            if let Some(datasource) = exporter
+                .managed_by_datasource
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                && !datasource_names.contains(datasource)
+            {
+                messages.push(format!(
+                    "{label}: managed_by_datasource `{datasource}` is not a configured datasource"
+                ));
+            }
+        }
+
         if messages.is_empty() {
             Ok(())
         } else {
@@ -584,6 +642,34 @@ pub fn resolve_config_path(explicit: Option<PathBuf>) -> PathBuf {
     explicit
         .or_else(|| env::var_os("DEVOP_LOSS_CONFIG").map(PathBuf::from))
         .unwrap_or_else(default_config_path)
+}
+
+/// Validates and atomically writes the configuration to `path`, creating
+/// parent directories when needed. On Unix the file is written with mode 0600.
+pub fn save_config(config: &Config, path: &Path) -> Result<(), AppError> {
+    config
+        .validate()
+        .map_err(|err| AppError::Config(err.to_string()))?;
+    let yaml = serde_yaml::to_string(config)
+        .map_err(|err| AppError::Config(format!("cannot serialize configuration: {err}")))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            AppError::Config(format!("cannot create {}: {err}", parent.display()))
+        })?;
+    }
+    let tmp_path = path.with_extension("yaml.tmp");
+    fs::write(&tmp_path, yaml)
+        .map_err(|err| AppError::Config(format!("cannot write {}: {err}", tmp_path.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+    fs::rename(&tmp_path, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        AppError::Config(format!("cannot replace {}: {err}", path.display()))
+    })?;
+    Ok(())
 }
 
 /// Writes the default configuration file. Returns `Ok(true)` when written and
