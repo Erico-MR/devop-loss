@@ -1,0 +1,16 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fake secret fixtures used by tests"
+regexes = [
+  '''super-secret-token''',
+  '''tok-123''',
+  '''hunter2''',
+  '''secret-value''',
+  '''s3cret''',
+]
+paths = [
+  '''^tests/''',
+  '''^npm/test/''',
+]
