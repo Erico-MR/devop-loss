@@ -17,8 +17,9 @@ use crate::cli::{
 use crate::config::{Config, HumanDuration, resolve_config_path, save_config};
 use crate::core::{AppError, EXIT_OK};
 use crate::dashboard::{
-    Dashboard, DashboardStore, execute_dashboard, execute_panel, render_dashboard_text,
-    render_panel_detail, render_panel_section, slugify,
+    Dashboard, DashboardStore, LoadedDashboards, execute_dashboard, execute_panel, load_dashboards,
+    render_dashboard_text, render_panel_detail, render_panel_section, resolve_dashboard_dir,
+    slugify,
 };
 use crate::datasources::config::{
     AuthConfig, AuthType, DatasourceConfig, DatasourceType, ExporterConfig, TlsConfig,
@@ -1001,30 +1002,46 @@ pub fn run_dashboard(
     }
 }
 
-fn dashboard_store() -> DashboardStore {
-    DashboardStore::default_store()
+/// Loads configuration, the datasource registry and dashboards from the
+/// dashboard directory (raw Grafana files or native dashboards).
+fn configured_dashboards(
+    cli: &Cli,
+) -> Result<(Config, DatasourceRegistry, LoadedDashboards), AppError> {
+    let config = load_config(cli)?;
+    let datasources = datasource_registry(&config);
+    let loaded = load_dashboards(&config)?;
+    Ok((config, datasources, loaded))
 }
 
-fn find_dashboard(store: &DashboardStore, name: &str) -> Result<Dashboard, AppError> {
-    store.find(name)?.ok_or_else(|| {
-        let available = store
-            .list()
-            .map(|list| {
-                list.into_iter()
-                    .map(|dashboard| dashboard.name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        AppError::Other(format!(
-            "dashboard `{name}` not found (stored: {})",
-            if available.is_empty() {
-                "none".to_string()
-            } else {
-                available
-            }
-        ))
-    })
+fn find_dashboard(loaded: &LoadedDashboards, name: &str) -> Result<Dashboard, AppError> {
+    let slug = slugify(name);
+    loaded
+        .dashboards
+        .iter()
+        .find(|dashboard| {
+            dashboard.name == slug
+                || dashboard.name.eq_ignore_ascii_case(name)
+                || slugify(&dashboard.title) == slug
+                || dashboard.title.eq_ignore_ascii_case(name)
+        })
+        .cloned()
+        .ok_or_else(|| {
+            let available = loaded
+                .dashboards
+                .iter()
+                .map(|dashboard| dashboard.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            AppError::Other(format!(
+                "dashboard `{name}` not found in {} (available: {})",
+                loaded.dir.display(),
+                if available.is_empty() {
+                    "none".to_string()
+                } else {
+                    available
+                }
+            ))
+        })
 }
 
 fn dashboard_range(dashboard: &Dashboard) -> TimeRange {
@@ -1037,8 +1054,11 @@ fn dashboard_range(dashboard: &Dashboard) -> TimeRange {
 }
 
 fn dashboard_list(cli: &Cli) -> Result<i32, AppError> {
-    let store = dashboard_store();
-    let dashboards = store.list()?;
+    let (_, _, loaded) = configured_dashboards(cli)?;
+    for warning in &loaded.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let dashboards = &loaded.dashboards;
     match cli.output {
         OutputFormat::Json => {
             let entries: Vec<Value> = dashboards
@@ -1060,23 +1080,26 @@ fn dashboard_list(cli: &Cli) -> Result<i32, AppError> {
                 .collect();
             output_json(&json!({
                 "schema_version": SCHEMA_VERSION,
-                "directory": store.dir().display().to_string(),
+                "directory": loaded.dir.display().to_string(),
+                "warnings": loaded.warnings,
                 "dashboards": entries,
             }))?;
         }
         OutputFormat::Table => {
             if dashboards.is_empty() {
                 println!(
-                    "No imported dashboards (directory: {}).",
-                    store.dir().display()
+                    "No dashboards in {} (set dashboard.dir to change this directory).",
+                    loaded.dir.display()
                 );
-                println!("Import one with: devop-loss dashboard import ./grafana-dashboard.json");
+                println!(
+                    "Add dashboard JSON files there, or import one with: devop-loss dashboard import ./grafana-dashboard.json"
+                );
             } else {
                 println!(
                     "{:<26} {:<32} {:<9} {:>7} {:>9} LOCAL",
                     "NAME", "TITLE", "SOURCE", "PANELS", "VARIABLES"
                 );
-                for dashboard in &dashboards {
+                for dashboard in dashboards {
                     println!(
                         "{:<26} {:<32} {:<9} {:>7} {:>9} {}",
                         truncate(&dashboard.name, 26),
@@ -1202,7 +1225,7 @@ fn dashboard_import(cli: &Cli, args: &DashboardImportArgs) -> Result<i32, AppErr
             report = reimport_report;
         }
     }
-    let store = dashboard_store();
+    let store = DashboardStore::new(resolve_dashboard_dir(&config));
     let stored_path = store.save(&dashboard)?;
     match cli.output {
         OutputFormat::Json => {
@@ -1235,8 +1258,8 @@ fn write_output_file(path: &Path, content: &str) -> Result<(), AppError> {
 }
 
 fn dashboard_export(cli: &Cli, args: &DashboardExportArgs) -> Result<i32, AppError> {
-    let store = dashboard_store();
-    let dashboard = find_dashboard(&store, &args.name)?;
+    let (_, _, loaded) = configured_dashboards(cli)?;
+    let dashboard = find_dashboard(&loaded, &args.name)?;
     let format = ExportFormat::parse(&args.format).map_err(AppError::from)?;
     let content = export_dashboard(&dashboard, format).map_err(AppError::from)?;
     match &args.output_file {
@@ -1270,10 +1293,10 @@ fn dashboard_export(cli: &Cli, args: &DashboardExportArgs) -> Result<i32, AppErr
 
 fn dashboard_open(cli: &Cli, name: &str, rt: &tokio::runtime::Handle) -> Result<i32, AppError> {
     let loaded = Config::load_effective(cli.config.clone())?;
-    let store = dashboard_store();
-    let dashboards = store.list()?;
+    let loaded_dashboards = load_dashboards(&loaded.config)?;
     let slug = slugify(name);
-    let index = dashboards
+    let index = loaded_dashboards
+        .dashboards
         .iter()
         .position(|dashboard| {
             dashboard.name == slug
@@ -1283,21 +1306,20 @@ fn dashboard_open(cli: &Cli, name: &str, rt: &tokio::runtime::Handle) -> Result<
         })
         .ok_or_else(|| {
             AppError::Other(format!(
-                "dashboard `{name}` not found; import it first with `devop-loss dashboard import <file>`"
+                "dashboard `{name}` not found in {}; add a JSON file there or import one with `devop-loss dashboard import <file>`",
+                loaded_dashboards.dir.display()
             ))
         })?;
     let mut app = App::new(loaded.config, loaded.path, loaded.used_defaults)?;
-    app.set_dashboards(dashboards);
+    app.set_dashboards(loaded_dashboards.dashboards);
     app.open_dashboard_index(index);
     tui::run(app, rt)?;
     Ok(EXIT_OK)
 }
 
 fn dashboard_show(cli: &Cli, name: &str) -> Result<i32, AppError> {
-    let store = dashboard_store();
-    let dashboard = find_dashboard(&store, name)?;
-    let config = load_config(cli)?;
-    let datasources = datasource_registry(&config);
+    let (_, datasources, loaded) = configured_dashboards(cli)?;
+    let dashboard = find_dashboard(&loaded, name)?;
     let range = dashboard_range(&dashboard);
     let results = execute_dashboard(&datasources, &dashboard, &range, &BTreeMap::new(), None);
     match cli.output {
@@ -1316,8 +1338,8 @@ fn dashboard_show(cli: &Cli, name: &str) -> Result<i32, AppError> {
 }
 
 fn dashboard_inspect(cli: &Cli, name: &str) -> Result<i32, AppError> {
-    let store = dashboard_store();
-    let dashboard = find_dashboard(&store, name)?;
+    let (_, _, loaded) = configured_dashboards(cli)?;
+    let dashboard = find_dashboard(&loaded, name)?;
     let report = dashboard.compatibility();
     let matrix: Vec<Value> = COMPATIBILITY_MATRIX
         .iter()
@@ -1388,8 +1410,8 @@ fn dashboard_inspect(cli: &Cli, name: &str) -> Result<i32, AppError> {
 }
 
 fn dashboard_panel(cli: &Cli, args: &DashboardPanelArgs) -> Result<i32, AppError> {
-    let store = dashboard_store();
-    let dashboard = find_dashboard(&store, &args.name)?;
+    let (_, datasources, loaded) = configured_dashboards(cli)?;
+    let dashboard = find_dashboard(&loaded, &args.name)?;
     let panel = dashboard.panel(&args.panel).ok_or_else(|| {
         let available = dashboard
             .ordered_panels()
@@ -1421,8 +1443,6 @@ fn dashboard_panel(cli: &Cli, args: &DashboardPanelArgs) -> Result<i32, AppError
         }
         return Ok(EXIT_OK);
     }
-    let config = load_config(cli)?;
-    let datasources = datasource_registry(&config);
     let range = dashboard_range(&dashboard);
     let variables = dashboard.variable_values(&BTreeMap::new());
     let result = execute_panel(&datasources, &dashboard, panel, &range, &variables, None);
@@ -1447,6 +1467,7 @@ fn dashboard_panel(cli: &Cli, args: &DashboardPanelArgs) -> Result<i32, AppError
 
 fn load_generate_target(
     args: &DashboardGenerateCliArgs,
+    config: &Config,
     datasources: &DatasourceRegistry,
 ) -> Result<Dashboard, AppError> {
     let path = Path::new(&args.target);
@@ -1469,14 +1490,14 @@ fn load_generate_target(
             import_grafana_file(path, datasources, &options).map_err(AppError::from)?;
         return Ok(dashboard);
     }
-    let store = dashboard_store();
-    find_dashboard(&store, &args.target)
+    let loaded = load_dashboards(config)?;
+    find_dashboard(&loaded, &args.target)
 }
 
 fn dashboard_generate_cli(cli: &Cli, args: &DashboardGenerateCliArgs) -> Result<i32, AppError> {
     let config = load_config(cli)?;
     let datasources = datasource_registry(&config);
-    let dashboard = load_generate_target(args, &datasources)?;
+    let dashboard = load_generate_target(args, &config, &datasources)?;
     let commands = generate_commands(&dashboard);
     let script = generate_script(&dashboard);
 

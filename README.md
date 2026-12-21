@@ -23,9 +23,9 @@ devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, proc
 - **Docker monitoring** through the Docker Engine API (read-only GET requests) over the default host socket `/var/run/docker.sock` (or `DOCKER_HOST`, a Windows named pipe, `tcp://` or `http://`): containers and states, health, restarts, CPU %, memory used/limit/%, network and block I/O totals, ports, mounts, networks and on-demand container logs. Missing daemon, inaccessible socket and permission errors are shown clearly. Enabled by default; disable with `collectors.docker.enabled=false`.
 - **Prometheus and datasource integration**: register Prometheus-compatible datasources (`http`/`https`, custom ports and base paths, basic/bearer auth through environment variables, custom headers, timeouts, custom CA), run instant and range PromQL queries (`query`), and inspect server version and health. See [observability operations](docs/operations/observability.md).
 - **Exporter integration**: register standard exporters (node-exporter, cAdvisor, blackbox, PostgreSQL, MySQL, Redis, NGINX, HAProxy, Docker, Kubernetes, custom), parse `/metrics` exposition text, detect metric families and labels, and scrape directly. Exporters already scraped by a Prometheus datasource are marked and refused unless `--direct` is passed.
-- **Grafana dashboard import**: import Grafana JSON dashboards into a normalized internal model, resolve datasource UIDs (explicit mapping or interactive prompt), show a compatibility report, run individual panels, open dashboards in the TUI, generate reusable shell commands, and export native or Grafana-compatible JSON. Unsupported elements are reported, never silently dropped.
+- **Grafana dashboards in the terminal**: put Grafana JSON files in a dashboard folder (`dashboard.dir`, or `./dashboard`), run `devop-loss` once and the dashboard view opens automatically with Grafana-style panels: colored stat tiles, gauge bars, timeseries charts, tables. Import/export, datasource resolution, compatibility reports, panel commands and shell generation are also available. Unsupported elements are reported, never silently dropped.
 - **Interactive Ratatui TUI** with dark/light theme, responsive layout, small-terminal handling, ASCII fallback, sparkline history and clear loading/stale/error states.
-- **Views:** `1` Overview, `2` System, `4` Processes, `5` Docker, `6` Dashboard, `0` Settings, plus Help, Process detail, Container detail + logs and Dashboard panel detail overlays.
+- **Views:** `1` Overview, `2` System, `4` Processes, `5` Docker, `6` Dashboard, `0` Settings, plus Help, Process detail, Container detail + logs and Dashboard panel detail overlays. When a dashboard folder has JSON files, startup opens the Dashboard view directly.
 - **Collector abstraction and registry** with fault isolation: a failed or unavailable collector never crashes the app; it is shown as `DEGRADED` or `UNAVAILABLE` with an error summary and last success time.
 - **Configuration** in YAML at `~/.config/devop-loss/config.yaml`, with validation, environment-variable overrides, `config init/validate/show`, and secret redaction.
 - **Non-interactive CLI** with human-readable tables and stable JSON output (`--output json`).
@@ -154,7 +154,7 @@ Global options:
 
 | Command | Description | Requires TTY | JSON support |
 | --- | --- | --- | --- |
-| `devop-loss` / `dashboard` | Interactive dashboard | yes | no |
+| `devop-loss` / `dashboard` | Interactive dashboard (auto-opens dashboards from the dashboard folder) | yes | no |
 | `system` | One-shot host snapshot (CPU, memory, disks, network, load) | no | yes |
 | `metrics` | Current normalized metric samples | no | yes |
 | `processes` | Process table snapshot | no | yes |
@@ -237,7 +237,11 @@ devop-loss exporter add --name node-exporter --type node-exporter \
   --url http://192.168.1.10:9100/metrics
 devop-loss exporter test node-exporter
 
-# Import a Grafana dashboard, inspect compatibility, open it in the TUI
+# Simplest: put Grafana JSON files in ./dashboard (or set dashboard.dir), then
+# run one command; the dashboard view opens automatically
+devop-loss
+
+# Optional: import a dashboard explicitly, inspect compatibility, open it in the TUI
 devop-loss dashboard import ./grafana-dashboard.json \
   --map-datasource grafana-prom=prometheus-prod --non-interactive
 devop-loss dashboard inspect node-exporter-full
@@ -251,12 +255,28 @@ devop-loss dashboard generate-cli node-exporter-full --output-file ./node-export
 devop-loss dashboard export node-exporter-full --format grafana --output-file ./node-exporter.json
 ```
 
+Dashboard folder configuration (loaded by `devop-loss` with no command):
+
+```yaml
+dashboard:
+  dir: ./dashboard            # or ./dashboards, default ~/.config/devop-loss/dashboards
+  auto_open: true             # open the dashboard view when JSON files are loaded
+  datasource: prometheus-prod # fallback for Grafana datasource references
+  datasource_mappings:
+    grafana-prom: prometheus-prod
+```
+
+Raw Grafana JSON exports and native devop-loss dashboard JSON files are both
+read from the folder. Relative `dir` paths use the current directory; the
+`DEVOP_LOSS_DASHBOARDS_DIR` environment variable overrides the folder. If no
+file is present, the interface stays on the basic Overview screen.
+
 Notes:
 
 - `--output-file` is used by `dashboard export` and `dashboard generate-cli` because the global `--output table|json` option selects the output format.
 - `datasource add` and `exporter add` work non-interactively with flags or interactively when the required values are omitted. Secrets use `--token-env`, `--password-env` or `--username-env`; values are redacted from logs, errors, JSON output and generated scripts.
 - Datasources and exporters can also be configured in `config.yaml` (see `examples/config.yaml`). TLS verification is enabled by default; custom CA certificates are configured explicitly.
-- The TUI dashboard view (`6`) uses `←→↑↓` or `hjkl` to move between panels, `Enter` for panel details, `t` to change the time range, `v` to change dashboard variables, `d` to switch datasource, `[`/`]` to switch dashboards and `r` to refresh. Query errors and loading states are shown per panel.
+- The TUI dashboard view (`6`) renders panels from the Grafana JSON grid: colored stat tiles (thresholds), gauge/bargauge bars, timeseries charts with axes and legend, and text fallbacks for other panel types. Keys: `←→↑↓` or `hjkl` to move between panels, `Enter` for panel details, `t` to change the time range, `v` to change dashboard variables, `d` to switch datasource, `[`/`]` to switch dashboards and `r` to refresh. Query errors and loading states are shown per panel.
 - Grafana support is a documented subset, not full Grafana compatibility: `stat`, `gauge`, `timeseries`, `barchart`, `table` and `text` panels are supported; `bargauge`, legacy `graph`, `histogram`, `heatmap`, `logs` and `status-history` are partial; `piechart`, `radialbar`, `nodeGraph`, `sankey`, `geomap` and `canvas` are reported as unsupported and shown as value lists. `dashboard inspect` prints the full matrix. See [docs/operations/observability.md](docs/operations/observability.md).
 
 ## Configuration

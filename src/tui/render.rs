@@ -1,5 +1,7 @@
 //! Rendering functions for the terminal UI.
 
+use std::collections::BTreeMap;
+
 use chrono::Utc;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -11,12 +13,18 @@ use crate::app::{App, Overlay, ProcessSortField, View};
 use crate::collectors::docker::DockerContainer;
 use crate::collectors::system::{DiskInfo, NetworkInfo, ProcessInfo};
 use crate::core::{CollectorHealth, HealthState};
-use crate::dashboard::{PanelState, render_panel_body, render_panel_detail};
+use crate::dashboard::{
+    DashboardPanel, PanelKind, PanelResult, PanelState, format_unit_value, render_panel_body,
+    render_panel_detail,
+};
 use crate::format::{
     format_bar, format_bytes, format_duration, format_percent, format_rate, format_sparkline,
     format_sparkline_scaled, truncate,
 };
+use crate::integrations::prometheus::QueryResult;
 use crate::tui::theme::Theme;
+use ratatui::symbols::Marker;
+use ratatui::widgets::{Axis, Chart, Dataset, GraphType};
 
 const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 16;
@@ -1797,19 +1805,23 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             theme,
             vec![
                 Line::from(Span::styled(
-                    " No imported dashboards.",
+                    " No dashboards loaded.",
                     Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(Span::styled(
-                    " Import a Grafana dashboard JSON with:",
+                    " Put Grafana (or devop-loss) dashboard JSON files in the dashboard folder",
                     muted_style(theme),
                 )),
                 Line::from(Span::styled(
-                    "   devop-loss dashboard import ./grafana-dashboard.json",
+                    " (set dashboard.dir in config, or use ./dashboard / ./dashboards).",
+                    muted_style(theme),
+                )),
+                Line::from(Span::styled(
+                    " You can also import one: devop-loss dashboard import ./grafana-dashboard.json",
                     Style::default().fg(theme.accent),
                 )),
                 Line::from(Span::styled(
-                    " Then press 6 (or run `devop-loss dashboard open <name>`).",
+                    " Then press 6 or restart `devop-loss` to open it automatically.",
                     muted_style(theme),
                 )),
             ],
@@ -1848,8 +1860,10 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         })
         .collect();
     let meta = format!(
-        " {} · range last {} · datasource: {} · {}{}",
+        " {} [{}/{}] · range last {} · datasource: {} · {}{}",
         truncate(&dashboard.title, 32),
+        app.dashboard_index + 1,
+        app.dashboards.len(),
         app.dashboard_range.lookback(),
         app.dashboard_datasource_override
             .as_deref()
@@ -1913,38 +1927,548 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         let column_areas = Layout::horizontal(column_constraints).split(*row_area);
         for (panel, column_area) in panels.iter().zip(column_areas.iter()) {
             let focused = selected_id.as_deref() == Some(panel.id.as_str());
-            let title = format!("{} · {}", truncate(&panel.title, 28), panel.kind.label());
-            let block = panel_block(&title, focused, theme);
-            let inner = block.inner(*column_area);
-            frame.render_widget(block, *column_area);
             let result = app.dashboard_result(&panel.id);
-            let is_error = result.is_some_and(|r| r.state == PanelState::Error);
-            let lines: Vec<Line<'static>> = match result {
-                Some(result) => render_panel_body(
-                    panel,
-                    result,
-                    inner.width.max(4) as usize,
-                    inner.height.max(1) as usize,
-                    app.config.app.unicode,
-                )
-                .into_iter()
-                .map(|line| {
-                    let style = if is_error {
-                        Style::default().fg(theme.critical)
-                    } else {
-                        Style::default().fg(theme.fg)
-                    };
-                    Line::from(Span::styled(line, style))
-                })
-                .collect(),
-                None => vec![Line::from(Span::styled(
-                    "Not loaded yet",
-                    muted_style(theme),
-                ))],
-            };
+            render_dashboard_panel(
+                frame,
+                *column_area,
+                panel,
+                result,
+                focused,
+                theme,
+                app.config.app.unicode,
+            );
+        }
+    }
+}
+
+fn render_dashboard_panel(
+    frame: &mut Frame,
+    area: Rect,
+    panel: &DashboardPanel,
+    result: Option<&PanelResult>,
+    focused: bool,
+    theme: &Theme,
+    unicode: bool,
+) {
+    if panel.kind == PanelKind::Stat {
+        render_stat_panel(frame, area, panel, result, focused, theme);
+        return;
+    }
+    render_standard_panel(frame, area, panel, result, focused, theme, unicode);
+}
+
+fn render_standard_panel(
+    frame: &mut Frame,
+    area: Rect,
+    panel: &DashboardPanel,
+    result: Option<&PanelResult>,
+    focused: bool,
+    theme: &Theme,
+    unicode: bool,
+) {
+    let title = truncate(&panel.title, area.width.saturating_sub(4).max(4) as usize);
+    let block = panel_block(&title, focused, theme);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let Some(result) = result else {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Not loaded yet",
+                muted_style(theme),
+            )))
+            .style(base_style(theme)),
+            inner,
+        );
+        return;
+    };
+    if result.state != PanelState::Success {
+        let is_error = result.state == PanelState::Error;
+        let lines: Vec<Line<'static>> = render_panel_body(
+            panel,
+            result,
+            inner.width.max(4) as usize,
+            inner.height.max(1) as usize,
+            unicode,
+        )
+        .into_iter()
+        .map(|line| {
+            Line::from(Span::styled(
+                line,
+                Style::default().fg(if is_error {
+                    theme.critical
+                } else {
+                    theme.muted
+                }),
+            ))
+        })
+        .collect();
+        frame.render_widget(Paragraph::new(lines).style(base_style(theme)), inner);
+        return;
+    }
+    let data = result.result.as_ref().filter(|data| !data.is_empty());
+    match (panel.kind, data) {
+        (PanelKind::TimeSeries, Some(data)) if !data.series.is_empty() && inner.height >= 5 => {
+            render_timeseries_chart(frame, inner, panel, data, theme, unicode);
+        }
+        (PanelKind::Gauge | PanelKind::BarChart, Some(data))
+            if !data.samples.is_empty() || !data.series.is_empty() =>
+        {
+            let lines = render_gauge_lines(
+                panel,
+                data,
+                inner.width as usize,
+                inner.height as usize,
+                unicode,
+                theme,
+            );
+            frame.render_widget(Paragraph::new(lines).style(base_style(theme)), inner);
+        }
+        _ => {
+            let lines: Vec<Line<'static>> = render_panel_body(
+                panel,
+                result,
+                inner.width.max(4) as usize,
+                inner.height.max(1) as usize,
+                unicode,
+            )
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, Style::default().fg(theme.fg))))
+            .collect();
             frame.render_widget(Paragraph::new(lines).style(base_style(theme)), inner);
         }
     }
+}
+
+fn grafana_color(name: &str) -> Option<Color> {
+    let lower = name.trim().to_ascii_lowercase();
+    if let Some(hex) = lower.strip_prefix('#')
+        && hex.len() == 6
+        && hex.chars().all(|ch| ch.is_ascii_hexdigit())
+    {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some(Color::Rgb(r, g, b));
+    }
+    Some(match lower.as_str() {
+        "green" | "semi-dark-green" | "dark-green" => Color::Rgb(115, 191, 105),
+        "light-green" => Color::LightGreen,
+        "yellow" | "semi-dark-yellow" => Color::Rgb(242, 204, 12),
+        "orange" => Color::Rgb(255, 152, 48),
+        "red" | "semi-dark-red" | "dark-red" => Color::Rgb(242, 73, 92),
+        "blue" | "semi-dark-blue" => Color::Rgb(87, 148, 242),
+        "light-blue" | "cyan" => Color::LightCyan,
+        "purple" => Color::Rgb(184, 119, 217),
+        _ => return None,
+    })
+}
+
+fn threshold_color_for(panel: &DashboardPanel, value: f64) -> Option<Color> {
+    let mut best: Option<(f64, Option<Color>)> = None;
+    for step in &panel.thresholds {
+        let limit = step.value.unwrap_or(f64::NEG_INFINITY);
+        if value >= limit && best.is_none_or(|(current, _)| limit >= current) {
+            best = Some((limit, step.color.as_deref().and_then(grafana_color)));
+        }
+    }
+    best.and_then(|(_, color)| color)
+}
+
+fn contrast_fg(background: Color) -> Color {
+    match background {
+        Color::Yellow
+        | Color::LightYellow
+        | Color::LightGreen
+        | Color::LightCyan
+        | Color::LightRed => Color::Black,
+        _ => Color::White,
+    }
+}
+
+fn series_palette() -> [Color; 7] {
+    [
+        Color::Rgb(115, 191, 105),
+        Color::Rgb(242, 204, 12),
+        Color::Rgb(87, 148, 242),
+        Color::Rgb(242, 73, 92),
+        Color::Rgb(184, 119, 217),
+        Color::Cyan,
+        Color::Rgb(255, 152, 48),
+    ]
+}
+
+fn series_label(labels: &BTreeMap<String, String>, metric: &str) -> String {
+    for key in ["mountpoint", "mode", "name", "cpu"] {
+        if let Some(value) = labels.get(key) {
+            return truncate(value, 20);
+        }
+    }
+    if labels.len() == 1
+        && let Some(value) = labels.values().next()
+    {
+        return truncate(value, 20);
+    }
+    if !metric.is_empty() {
+        return truncate(metric, 24);
+    }
+    if labels.is_empty() {
+        return "value".to_string();
+    }
+    labels
+        .iter()
+        .take(2)
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Values to display for a panel: latest point of each series, then samples.
+fn panel_values(data: &QueryResult) -> Vec<(String, f64)> {
+    let mut values = Vec::new();
+    for series in &data.series {
+        if let Some(point) = series.points.last() {
+            values.push((series_label(&series.labels, &series.metric), point.value));
+        }
+    }
+    for sample in &data.samples {
+        // Instant queries on computed expressions keep only generic labels
+        // (instance/job) and an expression as metric: do not show that in a
+        // stat tile or gauge label. Keep only meaningful labels.
+        let meaningful = ["mountpoint", "mode", "name", "cpu"]
+            .iter()
+            .any(|key| sample.labels.contains_key(*key))
+            || sample.labels.len() == 1;
+        let label = if meaningful {
+            series_label(&sample.labels, &sample.metric)
+        } else {
+            String::new()
+        };
+        values.push((label, sample.value));
+    }
+    values
+}
+
+fn gauge_max(panel: &DashboardPanel, values: &[(String, f64)]) -> f64 {
+    match panel.unit.as_deref() {
+        Some("percent") | Some("percentunit") => 100.0,
+        _ => {
+            let thresholds = panel
+                .thresholds
+                .iter()
+                .filter_map(|threshold| threshold.value)
+                .filter(|value| *value > 0.0)
+                .fold(0.0f64, f64::max);
+            let fallback = values
+                .iter()
+                .map(|(_, value)| *value)
+                .fold(0.0f64, f64::max);
+            thresholds.max(fallback)
+        }
+    }
+}
+
+fn render_gauge_lines(
+    panel: &DashboardPanel,
+    data: &QueryResult,
+    width: usize,
+    height: usize,
+    unicode: bool,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let values = panel_values(data);
+    if values.is_empty() {
+        return vec![Line::from(Span::styled(
+            "No data returned",
+            muted_style(theme),
+        ))];
+    }
+    let unit = panel.unit.as_deref();
+    let label_width = (width / 4).clamp(6, 18);
+    let value_width = 10usize.min(width / 3).max(5);
+    let bar_width = width.saturating_sub(label_width + value_width + 2).max(4);
+    let (full, empty) = if unicode { ('█', '░') } else { ('#', '-') };
+    let palette = series_palette();
+    let max = if panel.kind == PanelKind::BarChart {
+        values
+            .iter()
+            .map(|(_, value)| *value)
+            .fold(0.0f64, f64::max)
+    } else {
+        gauge_max(panel, &values)
+    };
+    let mut lines = Vec::new();
+    for (index, (label, value)) in values.into_iter().take(height.max(1)).enumerate() {
+        let scaled = if unit == Some("percentunit") {
+            value * 100.0
+        } else {
+            value
+        };
+        let ratio = if max > 0.0 {
+            (scaled / max).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let filled = (ratio * bar_width as f64).round() as usize;
+        let color = threshold_color_for(panel, value)
+            .or_else(|| {
+                panel
+                    .thresholds
+                    .is_empty()
+                    .then(|| palette[index % palette.len()])
+            })
+            .unwrap_or(theme.ok);
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(
+                    "{:<width$}",
+                    truncate(&label, label_width),
+                    width = label_width
+                ),
+                Style::default().fg(theme.fg),
+            ),
+            Span::styled(full.to_string().repeat(filled), Style::default().fg(color)),
+            Span::styled(
+                empty.to_string().repeat(bar_width - filled),
+                Style::default().fg(theme.border),
+            ),
+            Span::styled(
+                format!(
+                    " {:>width$}",
+                    format_unit_value(value, unit, panel.decimals),
+                    width = value_width
+                ),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
+    lines
+}
+
+fn render_stat_panel(
+    frame: &mut Frame,
+    area: Rect,
+    panel: &DashboardPanel,
+    result: Option<&PanelResult>,
+    focused: bool,
+    theme: &Theme,
+) {
+    let success = result.is_some_and(|result| result.state == PanelState::Success);
+    let values = match result.and_then(|result| result.result.as_ref()) {
+        Some(data) if success && !data.is_empty() => panel_values(data),
+        _ => Vec::new(),
+    };
+    let Some(background) = values
+        .first()
+        .and_then(|(_, value)| threshold_color_for(panel, *value))
+    else {
+        render_standard_panel(frame, area, panel, result, focused, theme, true);
+        return;
+    };
+    let fg = contrast_fg(background);
+    let title = truncate(&panel.title, area.width.saturating_sub(4).max(4) as usize);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .style(Style::default().bg(background).fg(fg))
+        .border_style(
+            Style::default()
+                .bg(background)
+                .fg(if focused { theme.accent } else { fg }),
+        )
+        .title(Line::from(Span::styled(
+            format!(" {title} "),
+            Style::default()
+                .bg(background)
+                .fg(fg)
+                .add_modifier(Modifier::BOLD),
+        )));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let unit = panel.unit.as_deref();
+    let max_values = ((inner.height as usize + 1) / 3).max(1);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (index, (label, value)) in values.iter().take(max_values).enumerate() {
+        if index > 0 && inner.height >= 6 {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            format_unit_value(*value, unit, panel.decimals),
+            Style::default().fg(fg).add_modifier(Modifier::BOLD),
+        )));
+        if !label.is_empty() {
+            lines.push(Line::from(Span::styled(
+                truncate(label, inner.width.saturating_sub(2) as usize),
+                Style::default().bg(background).fg(fg),
+            )));
+        }
+    }
+    // Center the value block vertically inside the tile.
+    let padding = (inner.height as usize).saturating_sub(lines.len()) / 2;
+    if padding > 0 {
+        let blanks = vec![Line::from(""); padding];
+        lines.splice(0..0, blanks);
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(background).fg(fg))
+            .alignment(Alignment::Center),
+        inner,
+    );
+}
+
+fn render_timeseries_chart(
+    frame: &mut Frame,
+    inner: Rect,
+    panel: &DashboardPanel,
+    data: &QueryResult,
+    theme: &Theme,
+    unicode: bool,
+) {
+    let palette = series_palette();
+    let mut series_points: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut last_values: Vec<f64> = Vec::new();
+    for series in &data.series {
+        let points: Vec<(f64, f64)> = series
+            .points
+            .iter()
+            .filter(|point| point.value.is_finite())
+            .map(|point| (point.timestamp.timestamp() as f64, point.value))
+            .collect();
+        if points.is_empty() {
+            continue;
+        }
+        names.push(series_label(&series.labels, &series.metric));
+        last_values.push(points.last().map(|(_, value)| *value).unwrap_or(0.0));
+        series_points.push(points);
+        if series_points.len() >= 8 {
+            break;
+        }
+    }
+    if series_points.is_empty() || inner.height < 4 || inner.width < 12 {
+        return;
+    }
+    let unit = panel.unit.as_deref();
+    let legend_limit = if inner.height >= 8 { 2 } else { 1 };
+    let mut legend_lines: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut current_width = 0usize;
+    let marker = if unicode { '●' } else { '*' };
+    for (index, name) in names.iter().enumerate() {
+        let color = palette[index % palette.len()];
+        let text = format!(
+            "{marker} {} {}  ",
+            truncate(name, 14),
+            format_unit_value(last_values[index], unit, panel.decimals)
+        );
+        let span_width = text.chars().count();
+        if current_width + span_width > inner.width as usize && !current.is_empty() {
+            legend_lines.push(Line::from(std::mem::take(&mut current)));
+            current_width = 0;
+            if legend_lines.len() >= legend_limit {
+                break;
+            }
+        }
+        current.push(Span::styled(text, Style::default().fg(color)));
+        current_width += span_width;
+    }
+    if legend_lines.len() < legend_limit && !current.is_empty() {
+        legend_lines.push(Line::from(current));
+    }
+    let legend_height = legend_lines.len() as u16;
+    if inner.height <= legend_height + 1 {
+        return;
+    }
+    let chunks =
+        Layout::vertical([Constraint::Length(legend_height), Constraint::Min(2)]).split(inner);
+    frame.render_widget(
+        Paragraph::new(legend_lines).style(base_style(theme)),
+        chunks[0],
+    );
+
+    let x_min = series_points
+        .iter()
+        .flatten()
+        .map(|(x, _)| *x)
+        .fold(f64::INFINITY, f64::min);
+    let mut x_max = series_points
+        .iter()
+        .flatten()
+        .map(|(x, _)| *x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !x_min.is_finite() || !x_max.is_finite() {
+        return;
+    }
+    if (x_max - x_min).abs() < f64::EPSILON {
+        x_max = x_min + 1.0;
+    }
+    let y_min_data = series_points
+        .iter()
+        .flatten()
+        .map(|(_, y)| *y)
+        .fold(f64::INFINITY, f64::min);
+    let y_max_data = series_points
+        .iter()
+        .flatten()
+        .map(|(_, y)| *y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let y_min = if y_min_data >= 0.0 { 0.0 } else { y_min_data };
+    let mut y_max = y_max_data;
+    if !y_min.is_finite() || !y_max.is_finite() || y_max <= y_min {
+        y_max = y_min + 1.0;
+    } else {
+        y_max += (y_max - y_min) * 0.1;
+    }
+    let time_label = |seconds: f64| -> String {
+        chrono::DateTime::from_timestamp(seconds as i64, 0)
+            .map(|timestamp| {
+                timestamp
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    let x_labels = vec![Line::from(time_label(x_min)), Line::from(time_label(x_max))];
+    let y_labels = vec![
+        Line::from(format_unit_value(y_min, unit, panel.decimals)),
+        Line::from(format_unit_value(
+            (y_min + y_max) / 2.0,
+            unit,
+            panel.decimals,
+        )),
+        Line::from(format_unit_value(y_max, unit, panel.decimals)),
+    ];
+    let datasets: Vec<Dataset> = series_points
+        .iter()
+        .enumerate()
+        .map(|(index, points)| {
+            Dataset::default()
+                .name(names[index].clone())
+                .marker(if unicode {
+                    Marker::Braille
+                } else {
+                    Marker::Dot
+                })
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(palette[index % palette.len()]))
+                .data(points.as_slice())
+        })
+        .collect();
+    let chart = Chart::new(datasets)
+        .style(base_style(theme))
+        .x_axis(
+            Axis::default()
+                .style(muted_style(theme))
+                .bounds([x_min, x_max])
+                .labels(x_labels),
+        )
+        .y_axis(
+            Axis::default()
+                .style(muted_style(theme))
+                .bounds([y_min, y_max])
+                .labels(y_labels),
+        );
+    frame.render_widget(chart, chunks[1]);
 }
 
 fn render_dashboard_panel_detail(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {

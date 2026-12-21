@@ -38,6 +38,18 @@ alerts:
   enabled: true
   evaluation_interval: 15s
 
+# Dashboard folder loaded automatically by `devop-loss` (no import needed).
+# Put raw Grafana JSON exports or devop-loss dashboard JSON files in this folder.
+# When dir is omitted, ./dashboard or ./dashboards is used if it exists, then
+# ~/.config/devop-loss/dashboards. The dashboard view opens if a file is found.
+dashboard:
+  dir: ./examples/dashboards
+  auto_open: true
+  # Datasource used for Grafana panels without an explicit mapping:
+  # datasource: prometheus-prod
+  # grafana-prom: prometheus-prod
+  datasource_mappings: {}
+
 # Prometheus-compatible datasources (managed with `devop-loss datasource ...`)
 datasources: []
 # datasources:

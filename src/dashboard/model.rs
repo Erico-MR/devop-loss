@@ -551,13 +551,33 @@ impl Dashboard {
     }
 }
 
+fn fold_slug_char(ch: char) -> Option<char> {
+    if ch.is_ascii_alphanumeric() {
+        return Some(ch.to_ascii_lowercase());
+    }
+    let lower = ch.to_lowercase().next().unwrap_or(ch);
+    Some(match lower {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'æ' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+        'œ' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        _ => return None,
+    })
+}
+
 /// Converts a title into a CLI-friendly slug (`CPU Usage` -> `cpu-usage`).
 pub fn slugify(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut last_dash = false;
     for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
+        if let Some(ch) = fold_slug_char(ch) {
+            out.push(ch);
             last_dash = false;
         } else if !last_dash && !out.is_empty() {
             out.push('-');
@@ -850,6 +870,7 @@ mod tests {
     #[test]
     fn slugs_and_unique_ids() {
         assert_eq!(slugify("CPU Usage (%)"), "cpu-usage");
+        assert_eq!(slugify("Mémoire utilisée"), "memoire-utilisee");
         assert_eq!(slugify("  --- "), "dashboard");
         let mut used = BTreeSet::new();
         assert_eq!(unique_id("cpu-usage", &mut used), "cpu-usage");

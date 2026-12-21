@@ -23,3 +23,14 @@ exporters:
     enabled: true
     scrape_interval: 15s
     scrape_timeout: 5s
+
+dashboard:
+  # Folder with dashboard JSON files (raw Grafana exports or native dashboards).
+  dir: /home/devop-loss/dashboards
+  # Open the dashboard view directly when JSON files are loaded.
+  auto_open: true
+  # Datasource used for Grafana panels without an explicit mapping.
+  datasource: prometheus
+  # Optional explicit mappings (Grafana UID/name -> devop-loss datasource):
+  # datasource_mappings:
+  #   grafana-prom: prometheus

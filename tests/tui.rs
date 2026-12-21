@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use devop_loss::app::App;
@@ -11,6 +13,13 @@ use devop_loss::collectors::system::{
 use devop_loss::config::{Config, Theme};
 use devop_loss::core::{
     AppError, CollectionOutcome, CollectorHealth, CollectorRegistry, HealthState,
+};
+use devop_loss::dashboard::{
+    CompatibilityLevel, Dashboard, DashboardPanel, DashboardSource, DashboardTimeRange, GridPos,
+    PanelCompatibility, PanelKind, PanelResult, PanelState, PanelTarget, Threshold,
+};
+use devop_loss::integrations::prometheus::{
+    PrometheusSample, PrometheusSeries, QueryResult, QueryResultKind, SeriesPoint,
 };
 use devop_loss::metrics::MetricSample;
 use devop_loss::tui;
@@ -374,6 +383,173 @@ fn docker_unavailable_state_is_visible_in_view() {
     assert!(text.contains("UNAVAILABLE"));
     assert!(text.contains("Docker daemon not found"));
     assert!(text.contains("docker.sock"));
+}
+
+#[test]
+fn dashboard_panels_render_grafana_style_widgets() {
+    let panel = |id: &str, title: &str, kind: PanelKind, x: u32, unit: &str| DashboardPanel {
+        id: id.into(),
+        title: title.into(),
+        description: None,
+        kind,
+        compatibility: PanelCompatibility {
+            level: CompatibilityLevel::Supported,
+            grafana_type: kind.to_grafana().into(),
+            notes: vec![],
+        },
+        grid: GridPos {
+            x,
+            y: 0,
+            w: 8,
+            h: 6,
+        },
+        unit: Some(unit.into()),
+        decimals: Some(1),
+        datasource: Some("prom".into()),
+        datasource_ref: None,
+        targets: vec![PanelTarget {
+            ref_id: "A".into(),
+            expr: "up".into(),
+            legend: None,
+            instant: false,
+            unit: None,
+            hidden: false,
+        }],
+        thresholds: vec![
+            Threshold {
+                color: Some("green".into()),
+                value: None,
+            },
+            Threshold {
+                color: Some("red".into()),
+                value: Some(80.0),
+            },
+        ],
+        legends: vec![],
+        value_mappings: vec![],
+        transformations: vec![],
+        unsupported: vec![],
+        repeat: None,
+        text: None,
+        requires_configuration: false,
+    };
+    let dashboard = Dashboard {
+        name: "node".into(),
+        title: "Node Exporter".into(),
+        description: String::new(),
+        uid: Some("node".into()),
+        source: DashboardSource::Grafana,
+        imported_at: Utc::now(),
+        time_range: DashboardTimeRange::default(),
+        refresh: Some("10s".into()),
+        variables: vec![],
+        panels: vec![
+            panel("cpu", "CPU utilisé", PanelKind::Stat, 0, "percent"),
+            panel(
+                "disk",
+                "Utilisation disques",
+                PanelKind::Gauge,
+                8,
+                "percent",
+            ),
+            panel(
+                "modes",
+                "CPU par mode",
+                PanelKind::TimeSeries,
+                16,
+                "percent",
+            ),
+        ],
+        datasource_mappings: BTreeMap::new(),
+        original: None,
+    };
+    let now = Utc::now();
+    let results = vec![
+        PanelResult {
+            panel_id: "cpu".into(),
+            panel_title: "CPU utilisé".into(),
+            state: PanelState::Success,
+            result: Some(QueryResult {
+                kind: QueryResultKind::Vector,
+                samples: vec![PrometheusSample {
+                    metric: "cpu".into(),
+                    labels: BTreeMap::new(),
+                    timestamp: now,
+                    value: 42.5,
+                }],
+                ..QueryResult::default()
+            }),
+            ..PanelResult::default()
+        },
+        PanelResult {
+            panel_id: "disk".into(),
+            panel_title: "Utilisation disques".into(),
+            state: PanelState::Success,
+            result: Some(QueryResult {
+                kind: QueryResultKind::Vector,
+                samples: vec![PrometheusSample {
+                    metric: "disk".into(),
+                    labels: BTreeMap::from([("mountpoint".into(), "/".into())]),
+                    timestamp: now,
+                    value: 71.3,
+                }],
+                ..QueryResult::default()
+            }),
+            ..PanelResult::default()
+        },
+        PanelResult {
+            panel_id: "modes".into(),
+            panel_title: "CPU par mode".into(),
+            state: PanelState::Success,
+            result: Some(QueryResult {
+                kind: QueryResultKind::Matrix,
+                series: vec![
+                    PrometheusSeries {
+                        metric: "cpu".into(),
+                        labels: BTreeMap::from([("mode".into(), "user".into())]),
+                        points: [10.0, 14.5, 19.2]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, value)| SeriesPoint {
+                                timestamp: now + chrono::Duration::seconds(index as i64 * 60),
+                                value: *value,
+                            })
+                            .collect(),
+                    },
+                    PrometheusSeries {
+                        metric: "cpu".into(),
+                        labels: BTreeMap::from([("mode".into(), "system".into())]),
+                        points: [2.0, 3.0, 4.0]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, value)| SeriesPoint {
+                                timestamp: now + chrono::Duration::seconds(index as i64 * 60),
+                                value: *value,
+                            })
+                            .collect(),
+                    },
+                ],
+                ..QueryResult::default()
+            }),
+            ..PanelResult::default()
+        },
+    ];
+
+    let mut app = sample_app();
+    app.set_dashboards(vec![dashboard]);
+    app.handle_key(key(KeyCode::Char('6')));
+    app.set_dashboard_results(results);
+    let text = render(&app, 140, 42);
+    assert!(text.contains("Node Exporter"), "{text}");
+    assert!(text.contains("[1/1]"), "{text}");
+    assert!(text.contains("CPU utilisé"), "{text}");
+    assert!(text.contains("42.5%"), "{text}");
+    assert!(text.contains("Utilisation disques"), "{text}");
+    assert!(text.contains("71.3%"), "{text}");
+    assert!(text.contains("CPU par mode"), "{text}");
+    assert!(text.contains("user"), "{text}");
+    assert!(text.contains("19.2%"), "{text}");
+    assert!(text.contains('█'), "{text}");
 }
 
 #[test]

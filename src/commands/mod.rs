@@ -26,11 +26,20 @@ pub fn run(cli: Cli, rt: &Handle) -> Result<i32, AppError> {
     match &cli.command {
         None | Some(Command::Dashboard { command: None }) => {
             let loaded = Config::load_effective(cli.config.clone())?;
+            let loaded_dashboards = crate::dashboard::load_dashboards(&loaded.config)?;
+            for warning in &loaded_dashboards.warnings {
+                tracing::warn!("dashboard: {warning}");
+            }
+            let auto_open =
+                loaded.config.dashboard.auto_open && !loaded_dashboards.dashboards.is_empty();
             let mut app = App::new(loaded.config, loaded.path, loaded.used_defaults)?;
-            let dashboards = crate::dashboard::DashboardStore::default_store()
-                .list()
-                .unwrap_or_default();
-            app.set_dashboards(dashboards);
+            app.set_dashboards(loaded_dashboards.dashboards);
+            if auto_open {
+                app.open_dashboard_index(0);
+            }
+            if let Some(warning) = loaded_dashboards.warnings.first() {
+                app.set_status(format!("Dashboard warning: {warning}"));
+            }
             tui::run(app, rt)?;
             Ok(EXIT_OK)
         }

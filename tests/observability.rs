@@ -137,6 +137,7 @@ fn base_command(home: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_devop-loss"));
     cmd.env("USERPROFILE", home.path())
         .env("HOME", home.path())
+        .current_dir(home.path())
         .env_remove("DEVOP_LOSS_CONFIG")
         .env_remove("DEVOP_LOSS_DASHBOARDS_DIR")
         .env_remove("PROMETHEUS_TOKEN")
@@ -514,6 +515,87 @@ fn grafana_fixture() -> &'static str {
     }
   ]
 }"###
+}
+
+#[test]
+fn dashboard_folder_is_read_without_import_and_auto_resolves_datasource() {
+    let server = MockServer::start();
+    let home = TempDir::new().unwrap();
+
+    // Put a raw Grafana export in ./dashboard: no import command is needed.
+    let folder = home.path().join("dashboard");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("node.json"), grafana_fixture()).unwrap();
+
+    // Configure a datasource and a fallback for Grafana datasource references.
+    let config_path = home.path().join("config.yaml");
+    fs::write(
+        &config_path,
+        format!(
+            "dashboard:\n  auto_open: true\n  datasource: prod\ndatasources:\n  - name: prod\n    type: prometheus\n    url: {}\n    enabled: true\n    is_default: true\n    auth:\n      type: bearer\n      token_env: PROMETHEUS_TOKEN\n",
+            server.url
+        ),
+    )
+    .unwrap();
+    let config_arg = config_path.to_str().unwrap();
+
+    let list = run(
+        &home,
+        &[
+            "--config",
+            config_arg,
+            "dashboard",
+            "list",
+            "--output",
+            "json",
+        ],
+    );
+    assert!(list.status.success(), "stderr: {}", stderr(&list));
+    let value = json_stdout(&list);
+    assert_eq!(value["dashboards"][0]["name"], "node-full");
+    assert_eq!(value["dashboards"][0]["panels"], 3);
+    assert!(value["directory"].as_str().unwrap().ends_with("dashboard"));
+
+    // Panels are executed directly from the folder file, including the panel
+    // whose Grafana datasource reference was not registered (missing-ds).
+    let show = base_command(&home)
+        .env("PROMETHEUS_TOKEN", TOKEN)
+        .args([
+            "--config",
+            config_arg,
+            "dashboard",
+            "show",
+            "node-full",
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(show.status.success(), "stderr: {}", stderr(&show));
+    let value = json_stdout(&show);
+    let results = value["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert!(
+        results.iter().all(|result| result["state"] == "success"),
+        "{value}"
+    );
+    assert!(!stdout(&show).contains(TOKEN));
+
+    // A single-folder raw file can also be inspected without importing.
+    let inspect = run(
+        &home,
+        &[
+            "--config",
+            config_arg,
+            "dashboard",
+            "inspect",
+            "node-full",
+            "--output",
+            "json",
+        ],
+    );
+    assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
+    assert_eq!(json_stdout(&inspect)["name"], "node-full");
 }
 
 #[test]

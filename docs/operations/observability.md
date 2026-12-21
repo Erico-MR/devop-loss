@@ -132,13 +132,47 @@ Import steps:
    - in an interactive terminal, devop-loss asks for missing mappings;
    - unresolved references keep the panel importable and mark it as requiring
      configuration.
-5. Store the dashboard under `~/.config/devop-loss/dashboards` (override with
-   `DEVOP_LOSS_DASHBOARDS_DIR`) and print a compatibility report listing imported,
-   partial and unsupported panels, unsupported transformations, missing
+5. Store the dashboard in the configured dashboard folder (see below; default
+   `~/.config/devop-loss/dashboards`) and print a compatibility report listing
+   imported, partial and unsupported panels, unsupported transformations, missing
    datasources, invalid queries and unresolved references.
 
 Original Grafana metadata is preserved in the stored dashboard for round-trip
 export.
+
+## Dashboard folder: one command, no import
+
+To show dashboards with a single `devop-loss` command, put Grafana dashboard
+JSON files (or native devop-loss dashboard files) in a folder and point the
+configuration at it:
+
+```yaml
+dashboard:
+  dir: ./dashboard            # folder with *.json dashboard files
+  auto_open: true             # open the dashboard view when files are loaded
+  datasource: prometheus-prod # fallback for Grafana datasource references
+  datasource_mappings:        # optional explicit Grafana UID/name -> datasource
+    grafana-prom: prometheus-prod
+```
+
+Then run `devop-loss` (or `docker compose run --rm devop-loss` in the Compose
+stack). At startup devop-loss reads every `*.json` file in the folder:
+
+- a raw Grafana export is converted on the fly (same parser and datasource
+  resolution as `dashboard import`);
+- a native devop-loss dashboard JSON file is loaded as-is;
+- invalid files are skipped and reported as warnings.
+
+When `dashboard.dir` is not set, `./dashboard` or `./dashboards` is used if the
+folder exists, then `~/.config/devop-loss/dashboards`. The
+`DEVOP_LOSS_DASHBOARDS_DIR` environment variable overrides the folder. If no
+file is loaded, the application stays on the basic Overview screen. If no
+datasource can be resolved, panels show a clear configuration error; the rest
+of the interface still works.
+
+All `dashboard` subcommands (`list`, `show`, `inspect`, `panel`, `open`,
+`export`, `generate-cli`) read the same folder, so the import step is optional.
+`dashboard import` writes the converted dashboard into that folder.
 
 ### Compatibility matrix
 
@@ -190,13 +224,25 @@ devop-loss dashboard export node-exporter-full --format grafana --output-file ./
 
 ## Interactive TUI dashboard
 
-Open a stored dashboard in the terminal:
+The dashboard view renders panels in the terminal from the Grafana JSON and the
+resolved datasource, using the `gridPos` layout:
+
+- `stat` panels are colored tiles: big value centered on the threshold color
+  (green / orange / red / blue) with the label below;
+- `gauge` and `bargauge` panels draw horizontal bars with threshold colors and
+  values;
+- `timeseries` panels draw line charts with axes, series legend and current
+  values;
+- `table`, `text`, `logs`, `heatmap` and unsupported panels fall back to text.
+
+Open a dashboard in the terminal:
 
 ```bash
 devop-loss dashboard open node-exporter-full
 ```
 
-Or press `6` in the main TUI.
+Or press `6` in the main TUI. With dashboards in the dashboard folder and
+`dashboard.auto_open: true`, `devop-loss` opens this view directly at startup.
 
 | Key | Action |
 | --- | --- |
@@ -225,8 +271,11 @@ The repository `docker-compose.yml` starts a complete test stack:
   `docker/devop-loss/config.yaml` mounted as its configuration. That config
   declares:
   - datasource `prometheus` (`http://prometheus:9090`, enabled, default);
-  - exporter `node-exporter` (`http://node-exporter:9100/metrics`, direct mode).
-  The example dashboard is mounted at `/home/devop-loss/grafana-node-exporter.json`.
+  - exporter `node-exporter` (`http://node-exporter:9100/metrics`, direct mode);
+  - dashboard folder `/home/devop-loss/dashboards` (`dashboard.dir`), with
+    `dashboard.datasource: prometheus` and `auto_open: true`.
+  The folder `examples/dashboards/` is mounted there (sample file
+  `node-exporter.json`, dashboard name `node-exporter-terminal`).
   To test the managed mode, add `managed_by_datasource: prometheus` to the exporter
   entry (or register an exporter with `--managed-by-datasource prometheus`); then
   direct scraping is refused unless `--direct` is passed.
@@ -258,19 +307,20 @@ docker compose exec devop-loss devop-loss exporter inspect node-exporter
 docker compose exec devop-loss devop-loss exporter test node-exporter
 docker compose exec devop-loss devop-loss exporter scrape node-exporter --limit 5
 
-# 4. Import the example Grafana dashboard and use it
+# 4. Dashboards: the folder is read directly, no import command needed
+docker compose exec devop-loss devop-loss dashboard list
+docker compose exec devop-loss devop-loss dashboard inspect node-exporter-terminal
+docker compose exec devop-loss devop-loss dashboard show node-exporter-terminal
+docker compose exec devop-loss devop-loss dashboard panel node-exporter-terminal cpu-utilise
+docker compose exec devop-loss devop-loss dashboard panel node-exporter-terminal utilisation-des-partitions
+docker compose exec devop-loss devop-loss dashboard generate-cli node-exporter-terminal --output-file node.sh
+
+# Optional: import still works and saves into the same dashboard folder
 docker compose exec devop-loss devop-loss dashboard import grafana-node-exporter.json \
   --map-datasource grafana-prom=prometheus --non-interactive
-docker compose exec devop-loss devop-loss dashboard list
-docker compose exec devop-loss devop-loss dashboard inspect node-exporter-full
-docker compose exec devop-loss devop-loss dashboard show node-exporter-full
-docker compose exec devop-loss devop-loss dashboard panel node-exporter-full cpu-usage
-docker compose exec devop-loss devop-loss dashboard generate-cli node-exporter-full --output-file node.sh
-docker compose exec devop-loss devop-loss dashboard export node-exporter-full --format grafana --output-file node.json
 
-# 5. Interactive TUI dashboard (needs an interactive terminal)
-docker compose exec devop-loss devop-loss dashboard open node-exporter-full
-#   or start the main TUI with `docker compose run --rm devop-loss` and press 6
+# 5. Interactive TUI dashboard: one command opens the dashboard view directly
+docker compose run --rm devop-loss
 ```
 
 You can also test from the host without the `devop-loss` container, using a
@@ -278,14 +328,15 @@ locally built binary (or `cargo run -- ...`) against
 `http://127.0.0.1:9090`:
 
 ```bash
-devop-loss datasource add --name local-prom --url http://127.0.0.1:9090
+devop-loss datasource add --name local-prom --url http://127.0.0.1:9090 --default
 devop-loss datasource test local-prom
 devop-loss query --datasource local-prom --expr 'up'
 devop-loss exporter add --name local-node --url http://127.0.0.1:9100/metrics
 devop-loss exporter test local-node
-devop-loss dashboard import examples/grafana-node-exporter.json \
-  --map-datasource grafana-prom=local-prom --non-interactive
-devop-loss dashboard panel node-exporter-full cpu-usage
+# Read examples/dashboards directly through the configuration example
+devop-loss --config examples/config.yaml dashboard show node-exporter-terminal
+# Or use a local ./dashboard folder (auto-detected) and run the TUI
+devop-loss dashboard show node-exporter-terminal
 ```
 
 Notes:

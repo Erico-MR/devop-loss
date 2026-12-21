@@ -41,6 +41,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # Test configuration wired to the compose Prometheus and node-exporter services.
       - ./docker/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro
+      # Dashboard folder read at startup: raw Grafana JSON files, no import needed.
+      - ./examples/dashboards:/home/devop-loss/dashboards:ro
       # Example Grafana dashboard for `dashboard import` inside the container.
       - ./examples/grafana-node-exporter.json:/home/devop-loss/grafana-node-exporter.json:ro
       # Optional: mount your own configuration file instead.

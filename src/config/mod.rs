@@ -1,5 +1,6 @@
 //! Configuration loading, validation, environment overrides and redaction.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::fs;
@@ -196,6 +197,7 @@ pub struct Config {
     pub collectors: CollectorsConfig,
     pub logs: LogsConfig,
     pub alerts: AlertsConfig,
+    pub dashboard: DashboardConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub datasources: Vec<DatasourceConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -313,6 +315,38 @@ impl Default for PrometheusConfig {
 pub struct PrometheusEndpoint {
     pub name: String,
     pub url: String,
+}
+
+/// Dashboard files loaded at startup. A single `devop-loss` run reads every
+/// `*.json` file in `dir` (raw Grafana exports or native devop-loss
+/// dashboards) and opens the dashboard view when at least one is loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DashboardConfig {
+    /// Directory containing dashboard JSON files. Relative paths use the
+    /// current working directory. When unset, `./dashboard` or `./dashboards`
+    /// is used if present, then `~/.config/devop-loss/dashboards`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+    /// Open the dashboard view directly on startup when dashboards are loaded.
+    pub auto_open: bool,
+    /// Datasource used for Grafana panels that have no explicit mapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub datasource: Option<String>,
+    /// Grafana datasource UID or name -> devop-loss datasource name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub datasource_mappings: BTreeMap<String, String>,
+}
+
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            auto_open: true,
+            datasource: None,
+            datasource_mappings: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +566,40 @@ impl Config {
         }
         if default_count > 1 {
             messages.push("datasources: only one datasource can be is_default".into());
+        }
+
+        if self
+            .dashboard
+            .dir
+            .as_ref()
+            .is_some_and(|dir| dir.as_os_str().is_empty())
+        {
+            messages.push("dashboard.dir must not be empty".into());
+        }
+        if let Some(target) = self
+            .dashboard
+            .datasource
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            && !datasource_names.contains(target)
+        {
+            messages.push(format!(
+                "dashboard.datasource `{target}` is not a configured datasource"
+            ));
+        }
+        for (source, target) in &self.dashboard.datasource_mappings {
+            if source.trim().is_empty() || target.trim().is_empty() {
+                messages.push(
+                    "dashboard.datasource_mappings entries must use non-empty source and target names"
+                        .into(),
+                );
+            } else if !datasource_names.contains(target.trim()) {
+                messages.push(format!(
+                    "dashboard.datasource_mappings target `{}` is not a configured datasource",
+                    target.trim()
+                ));
+            }
         }
 
         let mut exporter_names = std::collections::BTreeSet::new();
@@ -761,6 +829,9 @@ where
     if let Some(raw) = value("DEVOP_LOSS_ALERTS_ENABLED") {
         config.alerts.enabled = bool_value("DEVOP_LOSS_ALERTS_ENABLED", &raw)?;
     }
+    if let Some(raw) = value("DEVOP_LOSS_DASHBOARDS_DIR") {
+        config.dashboard.dir = Some(PathBuf::from(raw));
+    }
     Ok(())
 }
 
@@ -951,6 +1022,43 @@ mod tests {
 
         config.collectors.docker.socket = " ".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn dashboard_config_parses_validates_and_overrides() {
+        let yaml = "dashboard:\n  dir: ./dashboard\n  auto_open: false\n  datasource: prom\ndatasources:\n  - name: prom\n    url: http://localhost:9090\n";
+        let config: Config = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(
+            config.dashboard.dir.as_deref(),
+            Some(std::path::Path::new("./dashboard"))
+        );
+        assert!(!config.dashboard.auto_open);
+        assert_eq!(config.dashboard.datasource.as_deref(), Some("prom"));
+        assert!(config.validate().is_ok());
+
+        let mut config = Config::default();
+        assert!(config.dashboard.auto_open);
+        config.dashboard.datasource = Some("missing".into());
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("dashboard.datasource"), "{err}");
+
+        let mut config = Config::default();
+        config
+            .dashboard
+            .datasource_mappings
+            .insert("grafana-prom".into(), "missing".into());
+        let err = config.validate().unwrap_err().to_string();
+        assert!(err.contains("datasource_mappings"), "{err}");
+
+        let mut config = Config::default();
+        apply_env_overrides(&mut config, |key| {
+            (key == "DEVOP_LOSS_DASHBOARDS_DIR").then(|| "./dashboards".to_string())
+        })
+        .unwrap();
+        assert_eq!(
+            config.dashboard.dir.as_deref(),
+            Some(std::path::Path::new("./dashboards"))
+        );
     }
 
     #[test]

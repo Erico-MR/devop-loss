@@ -288,6 +288,9 @@ impl App {
         self.view = View::Dashboard;
         self.focus = 0;
         self.scroll = 0;
+        if let Some(dashboard) = self.dashboards.get(index) {
+            self.dashboard_range = range_preset_for(dashboard);
+        }
         self.reset_dashboard_state();
         self.mark_dashboard_reload();
     }
@@ -437,9 +440,14 @@ impl App {
     fn switch_to_dashboard_view(&mut self) {
         self.switch_view(View::Dashboard);
         if self.dashboards.is_empty() {
-            self.set_status("No imported dashboards. Run `devop-loss dashboard import <file>`. ");
+            self.set_status(
+                "No dashboards loaded. Add JSON files to the dashboard folder (dashboard.dir) or import one with `devop-loss dashboard import <file>`.",
+            );
             self.dashboard_results.clear();
         } else {
+            if let Some(dashboard) = self.dashboards.get(self.dashboard_index) {
+                self.dashboard_range = range_preset_for(dashboard);
+            }
             self.reset_dashboard_state();
             self.mark_dashboard_reload();
         }
@@ -1108,6 +1116,17 @@ impl App {
             },
             View::Overview => {}
         }
+    }
+}
+
+/// Picks the closest time range preset from the dashboard JSON `time.from`.
+fn range_preset_for(dashboard: &Dashboard) -> DashboardRangePreset {
+    let from = dashboard.time_range.from.trim().to_ascii_lowercase();
+    match from.as_str() {
+        "now-5m" | "now-10m" | "now-15m" | "now-15min" => DashboardRangePreset::M15,
+        "now-6h" => DashboardRangePreset::H6,
+        "now-24h" | "now-1d" => DashboardRangePreset::H24,
+        _ => DashboardRangePreset::H1,
     }
 }
 

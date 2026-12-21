@@ -1,0 +1,208 @@
+{
+  "title": "Node Exporter",
+  "uid": "node-exporter-terminal",
+  "description": "Grafana-style sample dashboard loaded from the dashboard folder. No import step is needed: devop-loss reads this JSON file at startup.",
+  "time": {"from": "now-15m", "to": "now"},
+  "refresh": "10s",
+  "templating": {"list": []},
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "CPU utilisé",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 5},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[1m])) * 100)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 70},
+              {"color": "red", "value": 85}
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "RAM utilisée",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 5},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 70},
+              {"color": "red", "value": 85}
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Load average (1m)",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 12, "y": 0, "w": 6, "h": 5},
+      "targets": [
+        {"refId": "A", "expr": "node_load1"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 4},
+              {"color": "red", "value": 8}
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Uptime serveur",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 18, "y": 0, "w": 6, "h": 5},
+      "targets": [
+        {"refId": "A", "expr": "time() - node_boot_time_seconds"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "blue", "value": null}
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "bargauge",
+      "title": "Utilisation des partitions",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 0, "y": 5, "w": 8, "h": 7},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 - (node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs\"} * 100)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "orange", "value": 75},
+              {"color": "red", "value": 90}
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CPU - utilisation par mode (%)",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 8, "y": 5, "w": 16, "h": 7},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "avg by (mode) (rate(node_cpu_seconds_total[1m])) * 100",
+          "legendFormat": "{{mode}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "percent", "decimals": 1},
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Mémoire disponible",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 7},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "node_memory_MemAvailable_bytes",
+          "legendFormat": "disponible"
+        },
+        {
+          "refId": "B",
+          "expr": "node_memory_MemFree_bytes",
+          "legendFormat": "libre"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "bytes", "decimals": 1},
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Load average",
+      "datasource": {"type": "prometheus", "uid": "grafana-prom"},
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 7},
+      "targets": [
+        {"refId": "A", "expr": "node_load1", "legendFormat": "1m"},
+        {"refId": "B", "expr": "node_load5", "legendFormat": "5m"},
+        {"refId": "C", "expr": "node_load15", "legendFormat": "15m"}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "short", "decimals": 2},
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "text",
+      "title": "Notes",
+      "gridPos": {"x": 0, "y": 19, "w": 24, "h": 3},
+      "options": {
+        "content": "Dashboard JSON files stay in the dashboard folder (dashboard.dir). Edit or add JSON files, then restart devop-loss.\nUse h/j/k/l or arrows to select a panel, Enter for panel details, t for time range, d for datasource, [ ] to switch dashboards."
+      }
+    }
+  ]
+}

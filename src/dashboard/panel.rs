@@ -394,6 +394,17 @@ fn labels_suffix(labels: &BTreeMap<String, String>) -> String {
 }
 
 fn label_title(labels: &BTreeMap<String, String>, metric: &str) -> String {
+    for key in ["mountpoint", "mode", "name", "device", "instance"] {
+        if let Some(value) = labels.get(key) {
+            return truncate(value, 28);
+        }
+    }
+    if labels.len() == 1
+        && !labels.contains_key("cpu")
+        && let Some(value) = labels.values().next()
+    {
+        return truncate(value, 28);
+    }
     if !labels.is_empty() {
         let parts: Vec<String> = labels
             .iter()
@@ -512,13 +523,23 @@ pub fn render_panel_body(
             for sample in data.samples.iter().take(height.max(1)) {
                 let title = label_title(&sample.labels, &sample.metric);
                 let value = format_unit_value(sample.value, unit, panel.decimals);
-                push_limited(&mut lines, format!("{title}: {value}"));
+                let line = if sample.labels.is_empty() {
+                    value
+                } else {
+                    format!("{title}: {value}")
+                };
+                push_limited(&mut lines, line);
             }
             for series in data.series.iter().take(height.max(1)) {
                 if let Some(point) = series.points.last() {
                     let title = label_title(&series.labels, &series.metric);
                     let value = format_unit_value(point.value, unit, panel.decimals);
-                    push_limited(&mut lines, format!("{title}: {value}"));
+                    let line = if series.labels.is_empty() {
+                        value
+                    } else {
+                        format!("{title}: {value}")
+                    };
+                    push_limited(&mut lines, line);
                 }
             }
         }
@@ -534,10 +555,12 @@ pub fn render_panel_body(
                 };
                 let bar = format_bar(percent, bar_width, unicode);
                 let value = format_unit_value(sample.value, unit, panel.decimals);
-                push_limited(
-                    &mut lines,
-                    format!("{} {bar} {value}", truncate(&title, 12)),
-                );
+                let line = if sample.labels.is_empty() {
+                    format!("{bar} {value}")
+                } else {
+                    format!("{} {bar} {value}", truncate(&title, 12))
+                };
+                push_limited(&mut lines, line);
             }
             for series in data.series.iter().take(height.max(1)) {
                 if let Some(point) = series.points.last() {
@@ -550,10 +573,12 @@ pub fn render_panel_body(
                     };
                     let bar = format_bar(percent, bar_width, unicode);
                     let value = format_unit_value(point.value, unit, panel.decimals);
-                    push_limited(
-                        &mut lines,
-                        format!("{} {bar} {value}", truncate(&title, 12)),
-                    );
+                    let line = if series.labels.is_empty() {
+                        format!("{bar} {value}")
+                    } else {
+                        format!("{} {bar} {value}", truncate(&title, 12))
+                    };
+                    push_limited(&mut lines, line);
                 }
             }
         }
