@@ -695,10 +695,20 @@ pub struct LoadedConfig {
     pub explicit: bool,
 }
 
+/// Home directory, preferring `HOME` then `USERPROFILE` so overrides and
+/// isolated test homes also work on Windows.
+pub fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// Default configuration path: `~/.config/devop-loss/config.yaml`.
 pub fn default_config_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+    home_dir()
         .join(".config")
         .join("devop-loss")
         .join("config.yaml")

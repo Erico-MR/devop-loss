@@ -57,11 +57,19 @@ test('forwards arguments and exit code through the launcher', () => {
 
 test('fails clearly when no binary is installed', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'devop-loss-launcher-'));
+  const packageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devop-loss-package-'));
   try {
+    // Use an isolated package root without a local target/release build.
+    fs.mkdirSync(path.join(packageRoot, 'npm'));
+    for (const file of ['launcher.js', 'platform.js']) {
+      fs.copyFileSync(path.join(__dirname, '..', file), path.join(packageRoot, 'npm', file));
+    }
+    fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ version: '0.0.0' }));
+    const isolatedLauncher = path.join(packageRoot, 'npm', 'launcher.js');
     const env = { ...process.env, DEVOP_LOSS_HOME: home };
     delete env.DEVOP_LOSS_BINARY;
     delete env.DEVOP_LOSS_DOWNLOAD_BASE;
-    const result = spawnSync(process.execPath, [launcher, 'version'], {
+    const result = spawnSync(process.execPath, [isolatedLauncher, 'version'], {
       env,
       encoding: 'utf8',
     });
@@ -69,5 +77,6 @@ test('fails clearly when no binary is installed', () => {
     assert.match(result.stderr, /DEVOP_LOSS_BINARY|No devop-loss binary/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(packageRoot, { recursive: true, force: true });
   }
 });

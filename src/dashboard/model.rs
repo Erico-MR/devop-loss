@@ -670,8 +670,7 @@ impl DashboardStore {
         {
             return Self::new(dir);
         }
-        let base = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
+        let base = crate::config::home_dir()
             .join(".config")
             .join("devop-loss")
             .join("dashboards");
