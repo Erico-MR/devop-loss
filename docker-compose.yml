@@ -20,8 +20,7 @@ services:
       - "9100:9100"
 
   devop-loss:
-    build: .
-    image: devop-loss:dev
+    image: ercdockercr/devop-loss:0.1.0
     stdin_open: true
     tty: true
     depends_on:
@@ -33,7 +32,7 @@ services:
     # The socket mount is read-only at the mount level; the daemon API itself
     # does not enforce read-only access, so devop-loss only issues GET requests.
     # On Linux hosts set DOCKER_GID to the socket group, e.g.
-    #   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up --build
+    #   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d
     # Docker Desktop's socket is owned by root:root (group 0), the default here.
     group_add:
       - "${DOCKER_GID:-0}"
