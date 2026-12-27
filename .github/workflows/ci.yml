@@ -126,6 +126,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history so gitleaks can resolve the push commit range.
+          fetch-depth: 0
 
       - name: Audit Rust dependencies
         uses: rustsec/audit-check@v2.0.0
