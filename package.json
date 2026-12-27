@@ -12,7 +12,8 @@
     "npm/platform.js",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "logo.png"
   ],
   "scripts": {
     "postinstall": "node npm/install.js",

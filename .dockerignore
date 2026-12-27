@@ -3,7 +3,6 @@ target
 node_modules
 npm-debug.log
 .github
-.freebuff
 docs
 examples
 adapters

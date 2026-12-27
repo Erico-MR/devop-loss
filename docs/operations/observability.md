@@ -267,7 +267,7 @@ The repository `docker-compose.yml` starts a complete test stack:
   `node-exporter` every 5 s.
 - `node-exporter` (`prom/node-exporter:v1.8.2`): metrics on
   <http://127.0.0.1:9100/metrics>.
-- `devop-loss`: built from the local Dockerfile, with
+- `devop-loss`: uses the published image `ercdockercr/devop-loss:0.1.0`, with
   `docker/devop-loss/config.yaml` mounted as its configuration. That config
   declares:
   - datasource `prometheus` (`http://prometheus:9090`, enabled, default);
@@ -283,7 +283,7 @@ The repository `docker-compose.yml` starts a complete test stack:
 Start the stack:
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 docker compose ps
 ```
 
@@ -358,7 +358,5 @@ Notes:
 - Grafana support covers the documented subset above. It does not claim full
   Grafana compatibility for alert rules, annotations, library panels, plugin
   panels or advanced transformations.
-- Only Prometheus-compatible datasources are implemented. The datasource
-  abstraction leaves room for future backends (InfluxDB, Loki, Elasticsearch,
-  PostgreSQL).
+- Only Prometheus-compatible datasources are implemented.
 - Query results depend on the Prometheus server and its available metrics.

@@ -907,7 +907,7 @@ impl App {
             KeyCode::Char('6') => self.switch_to_dashboard_view(),
             KeyCode::Char('0') => self.switch_view(View::Settings),
             KeyCode::Char(_digit @ ('3' | '7' | '8' | '9')) => {
-                self.set_status("That view is not available in this build (see README roadmap)");
+                self.set_status("That view is not available in this build");
             }
             KeyCode::Tab => {
                 if self.view == View::Dashboard {

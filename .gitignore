@@ -15,5 +15,5 @@ Thumbs.db
 .vscode/
 *.swp
 
-*prompt.md
-.freebuff/
+# Private planning notes (backlogs, prompts)
+/backlog/

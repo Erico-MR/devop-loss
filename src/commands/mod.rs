@@ -55,10 +55,10 @@ pub fn run(cli: Cli, rt: &Handle) -> Result<i32, AppError> {
         Some(Command::Docker { .. }) => cmd_docker(&cli, rt),
         Some(Command::Hosts) => cmd_hosts(&cli, rt),
         Some(Command::Logs { .. }) => Err(AppError::not_available(
-            "the `logs` command is not available in this build (planned Phase 3). See README roadmap.",
+            "the `logs` command is not available in this build.",
         )),
         Some(Command::Alerts) => Err(AppError::not_available(
-            "the `alerts` command is not available in this build (planned Phase 3). See README roadmap.",
+            "the `alerts` command is not available in this build.",
         )),
         Some(Command::Collectors { command }) => match command {
             CollectorsCommand::List => cmd_collectors_list(&cli),
@@ -517,7 +517,7 @@ fn cmd_hosts(cli: &Cli, rt: &Handle) -> Result<i32, AppError> {
                     load_average: snapshot.load_average,
                     process_summary: snapshot.process_summary,
                 }],
-                note: "Remote hosts are planned for Phase 6; this build reports the local host only.",
+                note: "Remote hosts are not supported in this build; the local host is reported.",
             })?;
         }
         OutputFormat::Table => {
@@ -546,7 +546,9 @@ fn cmd_hosts(cli: &Cli, rt: &Handle) -> Result<i32, AppError> {
                 format_duration(host.uptime_seconds),
                 load
             );
-            println!("\nScope: local host only. Remote hosts and agents are planned for Phase 6.");
+            println!(
+                "\nScope: local host only. Remote hosts and agents are not supported in this build."
+            );
         }
     }
     Ok(EXIT_OK)
@@ -584,7 +586,6 @@ fn cmd_collectors_list(cli: &Cli) -> Result<i32, AppError> {
                 name: &'static str,
                 enabled: bool,
                 available: bool,
-                phase: &'static str,
                 description: &'static str,
                 capabilities: &'static [&'static str],
             }
@@ -600,7 +601,6 @@ fn cmd_collectors_list(cli: &Cli) -> Result<i32, AppError> {
                     name: entry.entry.name,
                     enabled: entry.entry.enabled,
                     available: entry.entry.available,
-                    phase: entry.entry.phase,
                     description: entry.entry.description,
                     capabilities: entry.capabilities,
                 })
@@ -612,17 +612,16 @@ fn cmd_collectors_list(cli: &Cli) -> Result<i32, AppError> {
         }
         OutputFormat::Table => {
             println!(
-                "{:<12} {:<12} {:<8} {:<10} {:<9} DESCRIPTION",
-                "ID", "NAME", "ENABLED", "AVAILABLE", "PHASE"
+                "{:<12} {:<12} {:<8} {:<10} DESCRIPTION",
+                "ID", "NAME", "ENABLED", "AVAILABLE"
             );
             for item in &catalog {
                 println!(
-                    "{:<12} {:<12} {:<8} {:<10} {:<9} {}",
+                    "{:<12} {:<12} {:<8} {:<10} {}",
                     item.entry.id,
                     item.entry.name,
                     item.entry.enabled,
                     item.entry.available,
-                    item.entry.phase,
                     item.entry.description
                 );
             }
@@ -928,7 +927,7 @@ fn cmd_doctor(cli: &Cli, rt: &Handle) -> Result<i32, AppError> {
 
     for warning in loaded.config.warnings() {
         checks.push(DoctorCheck {
-            name: "roadmap",
+            name: "config",
             status: "warn",
             detail: warning,
         });

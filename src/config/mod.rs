@@ -641,7 +641,7 @@ impl Config {
         let mut warnings = Vec::new();
         if self.metrics.mode != MetricsMode::Live {
             warnings.push(format!(
-                "metrics.mode `{}` is not available in this build; live mode is used (planned Phase 2)",
+                "metrics.mode `{}` is not available in this build; live mode is used",
                 match self.metrics.mode {
                     MetricsMode::Live => "live",
                     MetricsMode::History => "history",
@@ -651,19 +651,19 @@ impl Config {
         }
         if self.collectors.kubernetes.enabled {
             warnings.push(
-                "collectors.kubernetes is enabled but the Kubernetes collector is not available in this build (planned Phase 4); it reports UNAVAILABLE".into(),
+                "collectors.kubernetes is enabled but the Kubernetes collector is not available in this build; it reports UNAVAILABLE".into(),
             );
         }
         if self.collectors.prometheus.enabled {
             warnings.push(
-                "collectors.prometheus is enabled but the Prometheus collector is not available in this build (planned Phase 2); it reports UNAVAILABLE".into(),
+                "collectors.prometheus is enabled but the Prometheus collector is not available in this build; it reports UNAVAILABLE".into(),
             );
         }
         if self.logs.enabled {
-            warnings.push("logs explorer is not available in this build (planned Phase 3)".into());
+            warnings.push("logs explorer is not available in this build".into());
         }
         if self.alerts.enabled {
-            warnings.push("alert engine is not available in this build (planned Phase 3)".into());
+            warnings.push("alert engine is not available in this build".into());
         }
         warnings
     }

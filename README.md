@@ -1,14 +1,19 @@
 # devop-loss
 
 <p align="center">
-  <img src="logo-devoplôsy.png" alt="devop-loss logo" width="320">
+  <img src="https://raw.githubusercontent.com/Erico-MR/devop-loss/main/logo.png" alt="devop-loss logo" width="320">
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/devop-loss"><img src="https://img.shields.io/npm/v/devop-loss" alt="npm version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
 </p>
 
 **Terminal-first observability and monitoring platform.**
 
 devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, processes, metrics, logs and alerts into one keyboard-driven terminal application. It works usefully on a machine with **no monitoring stack installed**. Prometheus, Docker, Kubernetes and OpenTelemetry integrations are optional capabilities, not runtime dependencies.
 
-> **Project status:** Phase 1 (local system-monitoring MVP) and Docker monitoring (Phase 4 slice) are implemented and tested. A Prometheus integration slice is also implemented: Prometheus-compatible datasources, direct exporter scraping, Grafana dashboard JSON import and terminal conversion, TUI dashboard view and export. Logs/alerting (Phase 3), Kubernetes/OpenTelemetry (Phase 4), PyPI and public releases (Phase 5) and multi-host (Phase 6) are planned. The npm installer/launcher is included. See [the task backlog](docs/development/backlog.md).
+> **Project status:** pre-1.0, under active development. Implemented and tested: local system monitoring, Docker monitoring, Prometheus-compatible datasources, direct exporter scraping, Grafana dashboard JSON conversion and terminal dashboards, and the npm installer/launcher. The `logs` and `alerts` commands and the Kubernetes collector are not available in this build.
 
 ## Features in this build
 
@@ -43,12 +48,11 @@ devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, proc
                          CollectorRegistry (core/)
                          registration + fault isolation
                                         |
-              +-------------------------+-------------------------+
-              |            |            |            |            |
-        system (live)  prometheus    docker (live)  kubernetes  (future)
-        collectors/system/   (Phase 2)  collectors/docker/  (Phase 4)
-              |
-              v
+                      +-----------------+-----------------+
+                      |                                   |
+                system (live)                        docker (live)
+                collectors/system/                   collectors/docker/
+                      |
         MetricSample (metrics/)  ->  HistoryStore (bounded series)
               |
               v
@@ -89,18 +93,21 @@ npm install -g .
 devop-loss --version
 ```
 
-Useful variables: `DEVOP_LOSS_BINARY=/path/to/devop-loss` (skip download and run a specific binary), `DEVOP_LOSS_SKIP_DOWNLOAD=1` (skip the postinstall download), `DEVOP_LOSS_DOWNLOAD_BASE` (override the release download URL), `DEVOP_LOSS_HOME` (override the managed install home). No signing or attestation is added. The package has no runtime dependencies. PyPI is planned for Phase 5.
+Useful variables: `DEVOP_LOSS_BINARY=/path/to/devop-loss` (skip download and run a specific binary), `DEVOP_LOSS_SKIP_DOWNLOAD=1` (skip the postinstall download), `DEVOP_LOSS_DOWNLOAD_BASE` (override the release download URL), `DEVOP_LOSS_HOME` (override the managed install home). No signing or attestation is added. The package has no runtime dependencies.
 
 Run `npm run test:npm` to execute the installer/launcher tests.
 
 ### Docker
 
 ```bash
+# Use the published image (Prometheus + node-exporter test stack)
+docker compose up -d
+
+# Or build the image locally
 docker build -t devop-loss:dev .
-docker compose up --build
 ```
 
-`docker-compose.yml` mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. For host monitoring limits and manual `docker run` options, read [docs/operations/docker.md](docs/operations/docker.md).
+`docker-compose.yml` uses the published image `ercdockercr/devop-loss:0.1.0`, mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. For host monitoring limits and manual `docker run` options, read [docs/operations/docker.md](docs/operations/docker.md).
 
 ## Quick start
 
@@ -160,7 +167,7 @@ Global options:
 | `processes` | Process table snapshot | no | yes |
 | `docker [--logs CONTAINER] [--tail N]` | Docker containers, resources and optional recent logs | no | yes |
 | `hosts` | Host information (local host in this build) | no | yes |
-| `collectors list` | Known collectors, availability and phase | no | yes |
+| `collectors list` | Known collectors, availability and status | no | yes |
 | `collectors status` | Start collectors, collect once, print health | no | yes |
 | `config init [--force]` | Write default configuration file | no | yes |
 | `config validate` | Validate configuration and print warnings | no | yes |
@@ -171,8 +178,8 @@ Global options:
 | `exporter list/add/remove/inspect/test/scrape [--direct]` | Manage and scrape Prometheus exporters | no | most commands |
 | `query --datasource NAME --expr PROMQL [--start --end --step]` | Run instant or range PromQL queries | no | yes |
 | `dashboard list/import/export/show/inspect/generate-cli/panel/open` | Manage, render, export and open imported dashboards | `open` only | most commands |
-| `logs [--follow]` | Planned (Phase 3) — exits with code 3 | no | no |
-| `alerts` | Planned (Phase 3) — exits with code 3 | no | no |
+| `logs [--follow]` | Not available in this build — exits with code 3 | no | no |
+| `alerts` | Not available in this build — exits with code 3 | no | no |
 
 ### Exit codes
 
@@ -395,7 +402,7 @@ services:
     image: prom/node-exporter:v1.8.2
     ports: ["9100:9100"]
   devop-loss:
-    build: .
+    image: ercdockercr/devop-loss:0.1.0
     stdin_open: true
     tty: true
     depends_on: [prometheus, node-exporter]
@@ -403,10 +410,10 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./docker/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro
-      - ./examples/grafana-node-exporter.json:/home/devop-loss/grafana-node-exporter.json:ro
+      - ./examples/dashboards:/home/devop-loss/dashboards:ro
 ```
 
-Run it with `docker compose up --build`. The test datasource is `prometheus` (`http://prometheus:9090`, default) and the test exporter is `node-exporter` (`http://node-exporter:9100/metrics`). See [docs/operations/observability.md](docs/operations/observability.md#test-with-docker-compose) for commands to test datasources, queries, exporters, dashboards and the TUI against this stack. Stop it with `docker compose down`. On Linux hosts, set `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` so the non-root user can read the socket; Docker Desktop's socket is `root:root` (group 0), which is the default. For a manual run:
+Run it with `docker compose up -d`. The test datasource is `prometheus` (`http://prometheus:9090`, default) and the test exporter is `node-exporter` (`http://node-exporter:9100/metrics`). See [docs/operations/observability.md](docs/operations/observability.md#test-with-docker-compose) for commands to test datasources, queries, exporters, dashboards and the TUI against this stack. Stop it with `docker compose down`. On Linux hosts, set `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` so the non-root user can read the socket; Docker Desktop's socket is `root:root` (group 0), which is the default. For a manual run:
 
 ```bash
 docker run --rm -it \
@@ -422,7 +429,7 @@ By default, a container only sees its own namespaces for system metrics. Sharing
 - No root requirement for local monitoring; the application runs with user privileges.
 - Collector failures are isolated and reported; they never terminate the application.
 - Buffers and history series counts are bounded to prevent unbounded memory growth.
-- TLS verification is never disabled by default (relevant to Phase 2+ HTTP integrations).
+- TLS verification is never disabled by default.
 - Secrets are redacted from configuration output and error messages.
 - Dashboard logs are written to the platform data directory (`devop-loss/devop-loss.log`), not stderr, so terminal rendering is not corrupted.
 - The Docker collector is enabled by default and uses the host socket configured in `collectors.docker.socket` (`/var/run/docker.sock`). Socket access can grant host-level control: mount it read-only (`:ro`), grant only the socket group, and disable the collector with `collectors.docker.enabled=false` or `DEVOP_LOSS_DOCKER_ENABLED=false` if you do not want Docker monitoring. devop-loss only issues read-only HTTP GET requests; note that a read-only bind mount does not make the Docker API itself read-only.
@@ -454,16 +461,6 @@ make docker-build
 ```
 
 CI runs formatting, Clippy (`-D warnings`), tests and a release build on Linux, Windows and macOS, plus a Docker build and a RustSec dependency audit.
-
-## Roadmap
-
-- **Phase 2** — Prometheus API client, datasources, exporters, Grafana dashboard import/TUI/export are implemented; metrics explorer refinements and local history storage remain.
-- **Phase 3** — Logs explorer (files, journald, container/pod logs), native alert engine with lifecycle and webhooks.
-- **Phase 4** — Docker monitoring is implemented; Kubernetes (monitoring only) and OpenTelemetry interoperability remain.
-- **Phase 5** — Cross-platform releases, checksums, GHCR multi-arch images, npm publishing workflow (package included), PyPI launcher.
-- **Phase 6** — Secure multi-host monitoring with an optional agent.
-
-Detailed task tracking: [docs/development/backlog.md](docs/development/backlog.md).
 
 ## Contributing
 

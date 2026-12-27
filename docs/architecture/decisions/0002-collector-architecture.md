@@ -12,9 +12,8 @@ The specification requires a stable collector abstraction and registration-based
 - `core::collector::Collector` is an `async_trait` trait for **periodic metric collectors**: `descriptor`, `start(ctx)`, `collect`, `health`, `stop`.
 - `CollectorHealth` exposes a `HealthState` (`Starting`, `Healthy`, `Degraded`, `Unavailable`, `Stopped`), `last_success`, `last_error`, `message`, and `samples_collected`.
 - `CollectorRegistry` owns `Arc<dyn Collector>` values, deduplicates by id, and runs each lifecycle call independently so one failure is isolated.
-- `register_builtin_collectors(&Config)` wires the native `system` collector and the read-only `DockerCollector` when enabled, and registers `UnavailableCollector` entries for enabled-but-planned integrations (Kubernetes, Prometheus). `UnavailableCollector` starts successfully, reports `UNAVAILABLE`, and returns a clear error from `collect`.
+- `register_builtin_collectors(&Config)` wires the native `system` collector and the read-only `DockerCollector` when enabled, and registers `UnavailableCollector` entries for enabled integrations that are not available in this build (Kubernetes, Prometheus collector). `UnavailableCollector` starts successfully, reports `UNAVAILABLE`, and returns a clear error from `collect`.
 - Built-in collectors are exposed as `Arc<SystemCollector>` alongside the registry when the TUI or CLI needs typed snapshot data, without hard-coding collection into view rendering.
-- Streaming log sources will use a separate log source abstraction in Phase 3.
 - Collector failures are recorded in app state and shown in the UI with `DEGRADED`/`UNAVAILABLE` states, last success time and a redacted error summary.
 
 ## Consequences

@@ -23,28 +23,24 @@ Do not include real credentials, tokens or production data in reports.
 - devop-loss does not require root for local system monitoring.
 - No destructive actions (process termination, Kubernetes mutations) exist in
   the current build.
-- Optional integrations that grant host-level access are disabled by default.
-  Access to the Docker socket is effectively host-level control; the Docker
-  collector (future Phase 4) must remain an explicit opt-in with documented
-  risks and read-only access where possible.
+- Access to the Docker socket is effectively host-level control. The Docker
+  collector is enabled by default on the local host socket and only sends
+  read-only HTTP GET requests. Disable it with `collectors.docker.enabled=false`
+  when it is not wanted, and mount the socket read-only in containers.
 - Configuration output and error text redact secret-looking values. Never rely
   on this as the only protection: restrict configuration file permissions.
   `devop-loss config init` writes files with mode `0600` on Unix.
-- TLS certificate verification will never be disabled by default for future
-  HTTP/remote integrations.
-- Network-facing or remote-management endpoints must use authenticated,
-  encrypted transport (planned Phase 6).
+- TLS certificate verification is never disabled by default.
 - Collector failures are isolated and must not crash the application or hide
   stale/degraded state.
 
 ## Dependency security
 
 CI runs a RustSec audit (`cargo audit` via `rustsec/audit-check`) on the
-committed `Cargo.lock`. Dependency and license policy checks with `cargo deny`
-will be added where practical.
+committed `Cargo.lock`.
 
 ## Secrets
 
-Never commit tokens, passwords, private keys or credentials. The npm and PyPI
-publishing credentials are expected to live in GitHub Actions Secrets or use
-Trusted Publishing / OIDC when those workflows are added.
+Never commit tokens, passwords, private keys or credentials. Publishing
+credentials live in GitHub Actions Secrets (`NPM_TOKEN`, `DOCKERHUB_USERNAME`,
+`DOCKERHUB_TOKEN`) or use trusted publishing / OIDC.

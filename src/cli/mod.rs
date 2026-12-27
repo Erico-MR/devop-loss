@@ -61,14 +61,14 @@ pub enum Command {
     /// Show host information (local host in this build)
     Hosts,
 
-    /// Follow log sources (planned, Phase 3)
+    /// Follow log sources (not available in this build)
     Logs {
         /// Follow new log entries
         #[arg(long)]
         follow: bool,
     },
 
-    /// Inspect alerts (planned, Phase 3)
+    /// Inspect alerts (not available in this build)
     Alerts,
 
     /// Manage Prometheus-compatible datasources

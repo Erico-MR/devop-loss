@@ -21,6 +21,7 @@ Use the following crates, verified current on crates.io at selection time:
 | Dates | `chrono` 0.4 | UTC timestamps and local/UTC display. |
 | Logging | `tracing` + `tracing-subscriber` | Structured logging; stderr for CLI, file for TUI. |
 | System metrics | `sysinfo` 0.40 | Cross-platform CPU, memory, disks, network, processes. |
+| HTTP client | `reqwest` 0.12 (blocking, json, rustls-tls) | Prometheus API queries and exporter scraping. |
 | Async traits | `async-trait` 0.1 | Object-safe collector trait stored in registry. |
 | Errors | `thiserror` 2 | Typed errors at library boundaries. |
 | Paths | `dirs` 7 | Config/data directories. |
@@ -33,4 +34,4 @@ Use the following crates, verified current on crates.io at selection time:
 
 - Single static binary with no runtime service dependency.
 - The pinned toolchain (`rust-toolchain.toml`) keeps local and CI builds aligned.
-- Additional crates for Phase 2–4 (`reqwest`, Prometheus parser, SQLite, `kube`, OpenTelemetry) are deliberately not added until those phases start.
+- The HTTP client is isolated behind `src/integrations/`; additional crates are added only when a feature needs them.

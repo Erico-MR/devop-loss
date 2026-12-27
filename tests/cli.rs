@@ -374,7 +374,12 @@ fn enabled_unavailable_integration_reports_unavailable_without_crashing() {
     let collectors = value["collectors"].as_array().unwrap();
     let prometheus = collectors.iter().find(|c| c["id"] == "prometheus").unwrap();
     assert_eq!(prometheus["state"], "unavailable");
-    assert!(prometheus["message"].as_str().unwrap().contains("Phase 2"));
+    assert!(
+        prometheus["message"]
+            .as_str()
+            .unwrap()
+            .contains("not available")
+    );
     let system = collectors.iter().find(|c| c["id"] == "system").unwrap();
     assert_eq!(system["state"], "healthy");
 }

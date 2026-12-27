@@ -5,7 +5,7 @@
 - Rust toolchain `1.100.1` with `rustfmt` and `clippy` (pinned in `rust-toolchain.toml`; `rustup` installs it automatically when you enter the repository).
 - On Windows: Visual Studio Build Tools with the "Desktop development with C++" workload (MSVC linker), **or** use the Docker workflow below.
 - Docker (optional) for container builds and host-monitoring experiments.
-- Linux/macOS also need a standard C linker/toolchain (`build-essential` / Xcode Command Line Tools) only if a dependency requires native linking in a future phase.
+- Linux/macOS also need a standard C linker/toolchain (`build-essential` / Xcode Command Line Tools) when a dependency requires native linking.
 
 ## Common commands
 
@@ -65,7 +65,7 @@ Key rules:
 - Collectors live in `collectors/` and implement `core::Collector`.
 - Normalized samples use `metrics::MetricSample`; bounded history uses `metrics::HistoryStore`.
 - Configuration and redaction logic stay in `config/` and `core/error.rs`.
-- Do not add empty placeholder modules for future phases.
+- Do not add empty placeholder modules for unimplemented features.
 
 ## Adding a collector
 
@@ -97,9 +97,10 @@ docker run --rm devop-loss:dev version
 docker run --rm devop-loss:dev system --output json
 # Docker monitoring through the host socket (non-root needs the socket group)
 docker run --rm --group-add "${DOCKER_GID:-0}" -v /var/run/docker.sock:/var/run/docker.sock:ro devop-loss:dev docker
-# Interactive TUI with Docker socket wired by default
-docker compose up --build
-# Or manually
+# Interactive TUI with Docker socket wired by default (published image)
+docker compose up -d
+docker compose run --rm devop-loss
+# Or manually with a local image
 docker run --rm -it --group-add "${DOCKER_GID:-0}" -v /var/run/docker.sock:/var/run/docker.sock:ro devop-loss:dev
 ```
 

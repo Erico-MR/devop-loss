@@ -11,7 +11,7 @@ app:
 metrics:
   enabled: true
   mode: live             # live is the only mode available in this build
-  retention: 7d          # allowed: 1m .. 365d (used by local history mode, Phase 2)
+  retention: 7d          # allowed: 1m .. 365d (used by local history mode)
 
 collectors:
   system:
@@ -21,9 +21,9 @@ collectors:
     socket: /var/run/docker.sock  # unix://, npipe://, //./pipe/..., tcp://host:port, http://host:port
     timeout: 5s          # allowed: 500ms .. 60s
   kubernetes:
-    enabled: false       # Kubernetes collector is planned for Phase 4
+    enabled: false       # Kubernetes collector is not available in this build
   prometheus:
-    enabled: false       # Prometheus collector is planned for Phase 2
+    enabled: false       # Prometheus collector is not available in this build; use datasources/exporters
     scrape_interval: 15s
     endpoints: []
     # endpoints:

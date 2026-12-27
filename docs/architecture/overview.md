@@ -16,7 +16,7 @@ devop-loss is a terminal-first observability platform written in Rust. It must:
 ```text
 src/
 ├── main.rs              Process entry point, runtime creation, exit codes
-├── lib.rs               Library exports (used by integration tests and future crates)
+├── lib.rs               Library exports (used by integration tests)
 ├── cli/                 Clap definitions, parsing tests, TTY requirement flag
 ├── commands/            Non-interactive command handlers (table/JSON output)
 ├── config/              YAML schema, loading, validation, env overrides, redaction
@@ -61,7 +61,7 @@ Collection uses `spawn_blocking` for `sysinfo` calls so blocking OS reads do not
 - `health()`: state (`Starting`, `Healthy`, `Degraded`, `Unavailable`, `Stopped`), last success, last error, message, sample count;
 - `stop()`: shutdown.
 
-`CollectorRegistry` owns collectors as `Arc<dyn Collector>`, deduplicates by id, and runs lifecycle calls independently: one failing collector does not prevent others from running. Streaming sources (logs) will use a separate abstraction rather than being forced into the periodic metric collector.
+`CollectorRegistry` owns collectors as `Arc<dyn Collector>`, deduplicates by id, and runs lifecycle calls independently: one failing collector does not prevent others from running.
 
 Integrations that are enabled in configuration but not implemented in this build are registered as `UnavailableCollector`: they start without crashing, report `UNAVAILABLE`, and return a clear error on collection.
 
@@ -80,11 +80,11 @@ Integrations that are enabled in configuration but not implemented in this build
 
 `HistoryStore` holds bounded `SeriesBuffer` ring buffers (default 120 points per series, 256 series maximum). It supports min/max/avg, rate per second, average interval, freshness age, downsampling for sparklines, and evicts the least recently updated series when at capacity. Non-finite values and out-of-order points are rejected.
 
-## Storage strategy (current and future)
+## Storage strategy
 
-- **Phase 1 (current):** live-only mode with bounded in-memory history. Configuration metadata is YAML. Nothing is persisted except optional config file and logs.
-- **Phase 2:** optional local history with retention/cleanup and SQLite metadata (alert history, host metadata, saved dashboards) as described in ADR 0003.
-- **External Prometheus mode:** query a compatible API without local time-series storage.
+- Live-only mode with bounded in-memory history (120 points per series, 256 series maximum). Configuration metadata is YAML. Nothing is persisted except the optional config file and logs.
+- External Prometheus mode queries a compatible API without local time-series storage.
+- `metrics.mode: history|external` is accepted by configuration validation but currently warns and uses live mode.
 
 ## UI architecture
 
@@ -103,7 +103,7 @@ Views: Overview (7 focusable panels, including a Docker summary), System (4 focu
 - Secret redaction in config output and error text.
 - Collector errors are isolated and sanitized before display.
 - Bounded buffers and bounded in-memory state.
-- TLS verification will stay enabled by default for future HTTP clients.
+- TLS verification stays enabled by default for HTTP clients.
 
 ## Platform differences
 

@@ -91,14 +91,14 @@ through `/var/run/docker.sock` (or `DOCKER_HOST` when the default path is
 configured). The included `docker-compose.yml` wires the socket by default:
 
 ```bash
-docker compose up --build
+docker compose up -d
 ```
 
 On Linux hosts, set the socket group so the non-root container user can read
 the socket:
 
 ```bash
-DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up --build
+DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d
 ```
 
 Docker Desktop's socket inside the Linux VM is `root:root` (group 0), which is
@@ -161,4 +161,4 @@ The Dockerfile is architecture-neutral and builds for both `linux/amd64` and
 docker buildx build --platform linux/amd64,linux/arm64 -t devop-loss:dev .
 ```
 
-Publishing to `ghcr.io` is a Phase 5 task and is not automated yet.
+Published images are available on Docker Hub as `ercdockercr/devop-loss`, with tags `latest` and the release version (for example `0.1.0`), built and pushed for `linux/amd64` by the release workflow.

@@ -123,7 +123,7 @@ pub fn register_builtin_collectors(config: &Config) -> Result<BuiltinCollectors,
             "kubernetes",
             "Kubernetes",
             "Kubernetes API monitoring",
-            "Kubernetes collector is not available in this build (planned Phase 4).",
+            "Kubernetes collector is not available in this build.",
         )));
     }
     if config.collectors.prometheus.enabled {
@@ -131,7 +131,7 @@ pub fn register_builtin_collectors(config: &Config) -> Result<BuiltinCollectors,
             "prometheus",
             "Prometheus",
             "Prometheus scraping and querying",
-            "Prometheus collector is not available in this build (planned Phase 2).",
+            "Prometheus collector is not available in this build; use datasources and exporters for Prometheus integration.",
         )));
     }
 
@@ -149,7 +149,6 @@ pub struct CollectorCatalogEntry {
     pub name: &'static str,
     pub enabled: bool,
     pub available: bool,
-    pub phase: &'static str,
     pub description: &'static str,
 }
 
@@ -165,7 +164,6 @@ pub fn collector_catalog(config: &Config) -> Vec<CatalogCollector> {
             name: "System",
             enabled: config.collectors.system.enabled,
             available: true,
-            phase: "Phase 1",
             description: "Native CPU, memory, filesystem, disk I/O, network and process metrics",
         },
         capabilities: &[
@@ -186,7 +184,6 @@ pub fn collector_catalog(config: &Config) -> Vec<CatalogCollector> {
             name: "Prometheus",
             enabled: config.collectors.prometheus.enabled,
             available: false,
-            phase: "Phase 2",
             description: "Scrape Prometheus-compatible endpoints and query external Prometheus",
         },
         capabilities: &[],
@@ -197,7 +194,6 @@ pub fn collector_catalog(config: &Config) -> Vec<CatalogCollector> {
             name: "Docker",
             enabled: config.collectors.docker.enabled,
             available: true,
-            phase: "Phase 4",
             description: "Docker Engine API monitoring (containers, CPU/memory, network/block I/O, restarts, health, logs; read-only)",
         },
         capabilities: &[
@@ -217,7 +213,6 @@ pub fn collector_catalog(config: &Config) -> Vec<CatalogCollector> {
             name: "Kubernetes",
             enabled: config.collectors.kubernetes.enabled,
             available: false,
-            phase: "Phase 4",
             description: "Kubernetes API monitoring (nodes, pods, workloads, events)",
         },
         capabilities: &[],
