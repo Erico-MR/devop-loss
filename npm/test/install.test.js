@@ -7,6 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { spawnSync } = require('node:child_process');
 const {
   installBinary,
   parseChecksums,
@@ -201,6 +202,42 @@ test('handles missing releases and unsupported platforms clearly', async () => {
     });
     assert.equal(unsupported.status, 'unsupported');
     assert.match(unsupportedStderr.toString(), /unsupported platform/);
+  } finally {
+    server.close();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('postinstall exits non-zero when the binary could not be installed', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'devop-loss-npm-'));
+  const { server, base } = await startServer({});
+  try {
+    // Copy the installer into an isolated package root with no local release binary.
+    const packageRoot = path.join(temp, 'package');
+    const npmDir = path.join(packageRoot, 'npm');
+    fs.mkdirSync(npmDir, { recursive: true });
+    fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+    for (const file of ['install.js', 'platform.js']) {
+      fs.copyFileSync(path.join(__dirname, '..', file), path.join(npmDir, file));
+    }
+    const env = { ...process.env, DEVOP_LOSS_HOME: temp, DEVOP_LOSS_DOWNLOAD_BASE: base };
+    delete env.DEVOP_LOSS_SKIP_DOWNLOAD;
+    delete env.DEVOP_LOSS_BINARY;
+    const failed = spawnSync(process.execPath, [path.join(npmDir, 'install.js')], {
+      cwd: temp,
+      env,
+      encoding: 'utf8',
+    });
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /native binary was not installed/);
+    assert.match(failed.stderr, /could not download/);
+
+    const skipped = spawnSync(process.execPath, [path.join(npmDir, 'install.js')], {
+      cwd: temp,
+      env: { ...env, DEVOP_LOSS_SKIP_DOWNLOAD: '1' },
+      encoding: 'utf8',
+    });
+    assert.equal(skipped.status, 0, skipped.stderr);
   } finally {
     server.close();
     fs.rmSync(temp, { recursive: true, force: true });

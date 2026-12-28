@@ -441,6 +441,106 @@ fn exporter_registration_scrape_and_managed_by_prometheus() {
     assert!(!dead_text.contains(TOKEN));
 }
 
+#[test]
+fn connect_tests_live_saves_default_and_unlocks_dashboards() {
+    let server = MockServer::start();
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("dashboard");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("node.json"), grafana_fixture()).unwrap();
+
+    // Unreachable URL: nothing is saved and dashboards stay locked.
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_url = format!("http://{}", dead.local_addr().unwrap());
+    drop(dead);
+    let failed = run(&home, &["connect", "--url", &dead_url, "--name", "prom"]);
+    assert!(!failed.status.success());
+    let failed_text = format!("{}{}", stdout(&failed), stderr(&failed));
+    assert!(
+        failed_text.contains("not reachable") || failed_text.to_lowercase().contains("connect"),
+        "{failed_text}"
+    );
+    let config_path = home
+        .path()
+        .join(".config")
+        .join("devop-loss")
+        .join("config.yaml");
+    assert!(
+        !config_path.exists(),
+        "failed connect must not write config"
+    );
+    let locked = run(
+        &home,
+        &["dashboard", "show", "node-full", "--output", "json"],
+    );
+    assert!(!locked.status.success());
+    let locked_text = format!("{}{}", stdout(&locked), stderr(&locked));
+    assert!(
+        locked_text.contains("connect") || locked_text.to_lowercase().contains("datasource"),
+        "{locked_text}"
+    );
+
+    // Reachable URL: live test succeeds, datasource saved as default, dashboards unlock.
+    let connected = run(
+        &home,
+        &[
+            "connect",
+            "--url",
+            &server.url,
+            "--name",
+            "prom",
+            "--output",
+            "json",
+        ],
+    );
+    assert!(connected.status.success(), "stderr: {}", stderr(&connected));
+    let value = json_stdout(&connected);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["connected"], true);
+    assert_eq!(value["name"], "prom");
+    assert_eq!(value["dashboards_unlocked"], true);
+    assert!(config_path.exists());
+    let state_path = home
+        .path()
+        .join(".config")
+        .join("devop-loss")
+        .join("connections.json");
+    let state: Value = serde_json::from_str(&fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(state["connections"]["prom"]["connected"], true);
+    assert_eq!(state["connections"]["prom"]["url"], server.url.as_str());
+
+    let list = run(&home, &["datasource", "list", "--output", "json"]);
+    assert!(list.status.success());
+    let value = json_stdout(&list);
+    assert_eq!(value["default"], "prom");
+    assert_eq!(value["datasources"][0]["connected"], true);
+
+    let show = run(
+        &home,
+        &["dashboard", "show", "node-full", "--output", "json"],
+    );
+    assert!(show.status.success(), "stderr: {}", stderr(&show));
+    assert_eq!(json_stdout(&show)["results"].as_array().unwrap().len(), 3);
+
+    // A later failed connect keeps the existing working connection and config.
+    let failed_again = run(&home, &["connect", "--url", &dead_url, "--name", "prom"]);
+    assert!(!failed_again.status.success());
+    let show_after = run(
+        &home,
+        &["dashboard", "show", "node-full", "--output", "json"],
+    );
+    assert!(
+        show_after.status.success(),
+        "stderr: {}",
+        stderr(&show_after)
+    );
+    let list = run(&home, &["datasource", "list", "--output", "json"]);
+    assert_eq!(
+        json_stdout(&list)["datasources"][0]["url"],
+        server.url.as_str()
+    );
+}
+
 fn grafana_fixture() -> &'static str {
     r###"{
   "title": "Node Exporter Full",

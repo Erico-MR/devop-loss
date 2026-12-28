@@ -1,6 +1,7 @@
 //! Datasource configuration, registry and Grafana reference resolution.
 
 pub mod config;
+pub mod connection;
 pub mod registry;
 pub mod resolver;
 

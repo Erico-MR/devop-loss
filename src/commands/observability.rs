@@ -24,6 +24,9 @@ use crate::dashboard::{
 use crate::datasources::config::{
     AuthConfig, AuthType, DatasourceConfig, DatasourceType, ExporterConfig, TlsConfig,
 };
+use crate::datasources::connection::{
+    self, mark_connected, mark_disconnected, state_path_for_config,
+};
 use crate::datasources::registry::{DatasourceRegistry, DatasourceSummary, ResolvedDatasource};
 use crate::format::{format_sparkline, format_value, truncate};
 use crate::integrations::IntegrationError;
@@ -167,6 +170,7 @@ fn parse_duration_arg(
 pub fn run_datasource(cli: &Cli, command: &DatasourceCommand) -> Result<i32, AppError> {
     match command {
         DatasourceCommand::List => datasource_list(cli),
+        DatasourceCommand::Connect(args) => connect_datasource(cli, args),
         DatasourceCommand::Add(args) => datasource_add(cli, args),
         DatasourceCommand::Remove { name } => datasource_remove(cli, name),
         DatasourceCommand::Inspect { name } => datasource_inspect(cli, name),
@@ -183,24 +187,41 @@ fn datasource_list(cli: &Cli) -> Result<i32, AppError> {
         .iter()
         .map(ResolvedDatasource::summary)
         .collect();
+    let state = connection::load_state(&state_path_for_config(Some(&resolve_config_path(
+        cli.config.clone(),
+    ))));
+    let is_live = |summary: &DatasourceSummary| -> bool {
+        state
+            .connections
+            .get(&summary.name)
+            .is_some_and(|info| info.connected && info.url == summary.url)
+    };
     match cli.output {
         OutputFormat::Json => {
+            let datasources: Vec<Value> = summaries
+                .iter()
+                .map(|summary| {
+                    let mut value = serde_json::to_value(summary).unwrap_or_else(|_| json!({}));
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("connected".into(), json!(is_live(summary)));
+                    }
+                    value
+                })
+                .collect();
             output_json(&json!({
                 "schema_version": SCHEMA_VERSION,
                 "default": registry.default_datasource().map(|ds| ds.name.clone()),
-                "datasources": summaries,
+                "datasources": datasources,
             }))?;
         }
         OutputFormat::Table => {
             if summaries.is_empty() {
                 println!("No datasources configured.");
-                println!(
-                    "Add one with: devop-loss datasource add --name prod --url http://prometheus:9090"
-                );
+                println!("Connect one with: devop-loss connect --url http://prometheus:9090");
             } else {
                 println!(
-                    "{:<22} {:<10} {:<10} {:<8} {:<8} {:<8} URL",
-                    "NAME", "TYPE", "DEFAULT", "ENABLED", "AUTH", "CREDS"
+                    "{:<22} {:<10} {:<10} {:<8} {:<8} {:<8} {:<9} URL",
+                    "NAME", "TYPE", "DEFAULT", "ENABLED", "AUTH", "CREDS", "CONNECTED"
                 );
                 for summary in &summaries {
                     let auth = summary
@@ -214,13 +235,14 @@ fn datasource_list(cli: &Cli) -> Result<i32, AppError> {
                         "ok"
                     };
                     println!(
-                        "{:<22} {:<10} {:<10} {:<8} {:<8} {:<8} {}",
+                        "{:<22} {:<10} {:<10} {:<8} {:<8} {:<8} {:<9} {}",
                         truncate(&summary.name, 22),
                         summary.ds_type.label(),
                         summary.is_default,
                         summary.enabled,
                         auth,
                         creds,
+                        if is_live(summary) { "yes" } else { "no" },
                         truncate(&summary.url, 48)
                     );
                 }
@@ -230,6 +252,151 @@ fn datasource_list(cli: &Cli) -> Result<i32, AppError> {
                     }
                 }
             }
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn datasource_entry(
+    args: &DatasourceAddArgs,
+    name: String,
+    url: String,
+    is_default: bool,
+) -> Result<DatasourceConfig, AppError> {
+    let ds_type = DatasourceType::parse(&args.ds_type).map_err(AppError::Config)?;
+    let timeout = parse_duration_arg(
+        args.timeout.as_deref(),
+        HumanDuration(std::time::Duration::from_secs(10)),
+        "--timeout",
+    )?;
+    let connect_timeout = parse_duration_arg(
+        args.connect_timeout.as_deref(),
+        HumanDuration(std::time::Duration::from_secs(5)),
+        "--connect-timeout",
+    )?;
+    let auth = build_auth(
+        args.auth_type.as_deref(),
+        args.username.as_deref(),
+        args.username_env.as_deref(),
+        args.password.as_deref(),
+        args.password_env.as_deref(),
+        None,
+        args.token_env.as_deref(),
+    )?;
+    let headers = parse_header_args(&args.headers)?;
+    Ok(DatasourceConfig {
+        name,
+        ds_type,
+        url,
+        enabled: !args.disabled,
+        is_default,
+        access: "proxy".to_string(),
+        timeout,
+        connect_timeout,
+        auth,
+        headers,
+        tls: TlsConfig {
+            ca_file: args.ca_file.clone(),
+            insecure_skip_verify: args.insecure_skip_verify,
+        },
+    })
+}
+
+/// Connects a Prometheus datasource: the URL is tested live before anything is
+/// saved. On success the datasource becomes the default, the dashboard default
+/// datasource is wired to it and dashboards unlock.
+pub fn connect_datasource(cli: &Cli, args: &DatasourceAddArgs) -> Result<i32, AppError> {
+    if args.disabled {
+        return Err(AppError::Config(
+            "connect needs an enabled datasource; remove --disabled".into(),
+        ));
+    }
+    let prompt = interactive(args.non_interactive);
+    let mut name = non_empty(&args.name);
+    let mut url = non_empty(&args.url);
+    if prompt && name.is_none() {
+        let value = prompt_line("Datasource name [prometheus]: ")?;
+        if !value.is_empty() {
+            name = Some(value);
+        }
+    }
+    if prompt && url.is_none() {
+        let value = prompt_line("Prometheus URL (for example http://prometheus:9090): ")?;
+        if !value.is_empty() {
+            url = Some(value);
+        }
+    }
+    let name = name.unwrap_or_else(|| "prometheus".to_string());
+    let url = url.ok_or_else(|| {
+        AppError::Config("missing Prometheus URL (use --url http://host:9090)".into())
+    })?;
+    let entry = datasource_entry(args, name.clone(), url.clone(), true)?;
+    let candidate = ResolvedDatasource::from_config(&entry);
+    let api = candidate.api().map_err(|err| {
+        AppError::Other(format!(
+            "cannot connect to Prometheus at {url}: {err}. Datasource was not saved."
+        ))
+    })?;
+    let health = api.health_check().map_err(|err| {
+        AppError::Other(format!(
+            "Prometheus is not reachable at {url}: {err}. Datasource was not saved and dashboards stay locked."
+        ))
+    })?;
+
+    let mut config = load_config(cli)?;
+    let existing = config
+        .datasources
+        .iter()
+        .position(|ds| ds.name.trim() == name);
+    for datasource in &mut config.datasources {
+        datasource.is_default = false;
+    }
+    match existing {
+        Some(index) => config.datasources[index] = entry,
+        None => config.datasources.push(entry),
+    }
+    config.dashboard.datasource = Some(name.clone());
+    let known: Vec<String> = config
+        .datasources
+        .iter()
+        .map(|ds| ds.name.trim().to_string())
+        .collect();
+    for target in config.dashboard.datasource_mappings.values_mut() {
+        if !known.iter().any(|known| known == target.trim()) {
+            *target = name.clone();
+        }
+    }
+    let path = save_config_file(cli, &config)?;
+    mark_connected(
+        Some(path.as_path()),
+        &name,
+        &url,
+        health.version.as_deref(),
+        health.latency_ms as u64,
+    );
+    match cli.output {
+        OutputFormat::Json => {
+            output_json(&json!({
+                "schema_version": SCHEMA_VERSION,
+                "ok": true,
+                "connected": true,
+                "name": name,
+                "url": url,
+                "version": health.version,
+                "latency_ms": health.latency_ms,
+                "default": true,
+                "dashboards_unlocked": true,
+                "path": path.display().to_string(),
+            }))?;
+        }
+        OutputFormat::Table => {
+            println!("Connected to Prometheus at {url}");
+            if let Some(version) = &health.version {
+                println!("Version   : {version}");
+            }
+            println!("Latency   : {} ms", health.latency_ms);
+            println!("Datasource: {name} (default, saved in {})", path.display());
+            println!("Dashboards are unlocked while this datasource stays reachable.");
         }
     }
     Ok(EXIT_OK)
@@ -261,43 +428,7 @@ fn datasource_add(cli: &Cli, args: &DatasourceAddArgs) -> Result<i32, AppError> 
             "missing datasource URL (use --url or run in an interactive terminal)".into(),
         )
     })?;
-    let ds_type = DatasourceType::parse(&args.ds_type).map_err(AppError::Config)?;
-    let timeout = parse_duration_arg(
-        args.timeout.as_deref(),
-        HumanDuration(std::time::Duration::from_secs(10)),
-        "--timeout",
-    )?;
-    let connect_timeout = parse_duration_arg(
-        args.connect_timeout.as_deref(),
-        HumanDuration(std::time::Duration::from_secs(5)),
-        "--connect-timeout",
-    )?;
-    let auth = build_auth(
-        args.auth_type.as_deref(),
-        args.username.as_deref(),
-        args.username_env.as_deref(),
-        args.password.as_deref(),
-        args.password_env.as_deref(),
-        None,
-        args.token_env.as_deref(),
-    )?;
-    let headers = parse_header_args(&args.headers)?;
-    let config_entry = DatasourceConfig {
-        name: name.clone(),
-        ds_type,
-        url,
-        enabled: !args.disabled,
-        is_default: args.default,
-        access: "proxy".to_string(),
-        timeout,
-        connect_timeout,
-        auth,
-        headers,
-        tls: TlsConfig {
-            ca_file: args.ca_file.clone(),
-            insecure_skip_verify: args.insecure_skip_verify,
-        },
-    };
+    let config_entry = datasource_entry(args, name.clone(), url, args.default)?;
 
     let mut config = load_config(cli)?;
     if config.datasources.iter().any(|ds| ds.name.trim() == name) {
@@ -336,6 +467,9 @@ fn datasource_remove(cli: &Cli, name: &str) -> Result<i32, AppError> {
         .position(|ds| ds.name.trim() == name.trim())
         .ok_or_else(|| AppError::Config(format!("datasource `{name}` not found")))?;
     config.datasources.remove(position);
+    if config.dashboard.datasource.as_deref().map(str::trim) == Some(name.trim()) {
+        config.dashboard.datasource = None;
+    }
     let mut reset_exporters = Vec::new();
     for exporter in &mut config.exporters {
         if exporter
@@ -348,6 +482,7 @@ fn datasource_remove(cli: &Cli, name: &str) -> Result<i32, AppError> {
         }
     }
     let path = save_config_file(cli, &config)?;
+    connection::forget(Some(path.as_path()), name);
     match cli.output {
         OutputFormat::Json => {
             output_json(&json!({
@@ -428,13 +563,52 @@ fn datasource_test(cli: &Cli, name: &str) -> Result<i32, AppError> {
     let datasource = registry
         .get(name)
         .ok_or_else(|| AppError::Other(format!("datasource `{name}` not found")))?;
-    let api = datasource.api().map_err(AppError::from)?;
-    let health = api.health_check().map_err(AppError::from)?;
+    let config_path = resolve_config_path(cli.config.clone());
+    let api = match datasource.api() {
+        Ok(api) => api,
+        Err(err) => {
+            let message = err.to_string();
+            mark_disconnected(
+                Some(config_path.as_path()),
+                &datasource.name,
+                &datasource.url,
+                &message,
+            );
+            return Err(AppError::Other(format!(
+                "datasource `{}` is not connected: {message}",
+                datasource.name
+            )));
+        }
+    };
+    let health = match api.health_check() {
+        Ok(health) => health,
+        Err(err) => {
+            let message = err.to_string();
+            mark_disconnected(
+                Some(config_path.as_path()),
+                &datasource.name,
+                &datasource.url,
+                &message,
+            );
+            return Err(AppError::Other(format!(
+                "Prometheus datasource `{}` ({}) is not reachable: {message}",
+                datasource.name, datasource.url
+            )));
+        }
+    };
+    mark_connected(
+        Some(config_path.as_path()),
+        &datasource.name,
+        &datasource.url,
+        health.version.as_deref(),
+        health.latency_ms as u64,
+    );
     match cli.output {
         OutputFormat::Json => {
             output_json(&json!({
                 "schema_version": SCHEMA_VERSION,
                 "ok": true,
+                "connected": true,
                 "name": datasource.name,
                 "url": datasource.url,
                 "version": health.version,
@@ -1291,6 +1465,100 @@ fn dashboard_export(cli: &Cli, args: &DashboardExportArgs) -> Result<i32, AppErr
     Ok(EXIT_OK)
 }
 
+/// Datasources needed by the query panels of a dashboard.
+fn required_datasources(dashboard: &Dashboard) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for panel in &dashboard.panels {
+        if panel.kind.needs_query()
+            && !panel.visible_targets().is_empty()
+            && let Some(name) = &panel.datasource
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// Live connectivity gate: dashboards only run when every required datasource
+/// answers a health check right now. Results update the connection state file.
+fn ensure_datasources_connected(
+    cli: &Cli,
+    registry: &DatasourceRegistry,
+    names: &[String],
+) -> Result<(), AppError> {
+    let config_path = resolve_config_path(cli.config.clone());
+    for name in names {
+        let datasource = registry.get(name).ok_or_else(|| {
+            AppError::Config(format!(
+                "datasource `{name}` is not configured. Run `devop-loss connect --url http://<prometheus>:9090 --name {name}` first; dashboards stay locked until a datasource is connected."
+            ))
+        })?;
+        if !datasource.enabled {
+            return Err(AppError::Config(format!(
+                "datasource `{name}` is disabled; enable it before opening dashboards"
+            )));
+        }
+        let api = match datasource.api() {
+            Ok(api) => api,
+            Err(err) => {
+                let message = err.to_string();
+                mark_disconnected(
+                    Some(config_path.as_path()),
+                    &datasource.name,
+                    &datasource.url,
+                    &message,
+                );
+                return Err(AppError::Other(format!(
+                    "datasource `{name}` is not connected: {message}. Dashboards stay locked."
+                )));
+            }
+        };
+        match api.health_check() {
+            Ok(health) => mark_connected(
+                Some(config_path.as_path()),
+                &datasource.name,
+                &datasource.url,
+                health.version.as_deref(),
+                health.latency_ms as u64,
+            ),
+            Err(err) => {
+                let message = err.to_string();
+                mark_disconnected(
+                    Some(config_path.as_path()),
+                    &datasource.name,
+                    &datasource.url,
+                    &message,
+                );
+                return Err(AppError::Other(format!(
+                    "Prometheus datasource `{name}` ({}) is not reachable: {message}. Dashboards stay locked until the connection test succeeds. Run `devop-loss connect --url {} --name {name}`.",
+                    datasource.url, datasource.url
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_dashboard_connected(
+    cli: &Cli,
+    registry: &DatasourceRegistry,
+    dashboard: &Dashboard,
+) -> Result<(), AppError> {
+    let names = required_datasources(dashboard);
+    let has_query_panels = dashboard
+        .panels
+        .iter()
+        .any(|panel| panel.kind.needs_query() && !panel.visible_targets().is_empty());
+    if names.is_empty() && has_query_panels {
+        return Err(AppError::Config(
+            "this dashboard has query panels but no connected datasource. Run `devop-loss connect --url http://<prometheus>:9090` first; JSON dashboards stay locked until a datasource is connected."
+                .into(),
+        ));
+    }
+    ensure_datasources_connected(cli, registry, &names)
+}
+
 fn dashboard_open(cli: &Cli, name: &str, rt: &tokio::runtime::Handle) -> Result<i32, AppError> {
     let loaded = Config::load_effective(cli.config.clone())?;
     let loaded_dashboards = load_dashboards(&loaded.config)?;
@@ -1320,6 +1588,7 @@ fn dashboard_open(cli: &Cli, name: &str, rt: &tokio::runtime::Handle) -> Result<
 fn dashboard_show(cli: &Cli, name: &str) -> Result<i32, AppError> {
     let (_, datasources, loaded) = configured_dashboards(cli)?;
     let dashboard = find_dashboard(&loaded, name)?;
+    require_dashboard_connected(cli, &datasources, &dashboard)?;
     let range = dashboard_range(&dashboard);
     let results = execute_dashboard(&datasources, &dashboard, &range, &BTreeMap::new(), None);
     match cli.output {
@@ -1442,6 +1711,20 @@ fn dashboard_panel(cli: &Cli, args: &DashboardPanelArgs) -> Result<i32, AppError
             }
         }
         return Ok(EXIT_OK);
+    }
+    if panel.kind.needs_query() && !panel.visible_targets().is_empty() {
+        match &panel.datasource {
+            Some(name) => {
+                ensure_datasources_connected(cli, &datasources, std::slice::from_ref(name))?
+            }
+            None if !panel.requires_configuration => {
+                return Err(AppError::Config(
+                    "this panel has no connected datasource. Run `devop-loss connect --url http://<prometheus>:9090` first."
+                        .into(),
+                ));
+            }
+            None => {}
+        }
     }
     let range = dashboard_range(&dashboard);
     let variables = dashboard.variable_values(&BTreeMap::new());

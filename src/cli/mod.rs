@@ -71,6 +71,9 @@ pub enum Command {
     /// Inspect alerts (not available in this build)
     Alerts,
 
+    /// Connect a Prometheus datasource: test it live, save it as default and unlock dashboards
+    Connect(DatasourceAddArgs),
+
     /// Manage Prometheus-compatible datasources
     Datasource {
         #[command(subcommand)]
@@ -139,6 +142,9 @@ pub enum DatasourceCommand {
         /// Datasource name
         name: String,
     },
+
+    /// Test and connect a datasource as default (same as `devop-loss connect`)
+    Connect(DatasourceAddArgs),
 
     /// Show datasource configuration and settings
     Inspect {

@@ -414,6 +414,9 @@ fn dashboard_panels_render_grafana_style_widgets() {
             instant: false,
             unit: None,
             hidden: false,
+            datasource: None,
+            range: None,
+            step: None,
         }],
         thresholds: vec![
             Threshold {
@@ -432,6 +435,7 @@ fn dashboard_panels_render_grafana_style_widgets() {
         repeat: None,
         text: None,
         requires_configuration: false,
+        styling: devop_loss::dashboard::PanelStyling::default(),
     };
     let dashboard = Dashboard {
         name: "node".into(),
@@ -476,6 +480,7 @@ fn dashboard_panels_render_grafana_style_widgets() {
                     labels: BTreeMap::new(),
                     timestamp: now,
                     value: 42.5,
+                    legend: None,
                 }],
                 ..QueryResult::default()
             }),
@@ -492,6 +497,7 @@ fn dashboard_panels_render_grafana_style_widgets() {
                     labels: BTreeMap::from([("mountpoint".into(), "/".into())]),
                     timestamp: now,
                     value: 71.3,
+                    legend: None,
                 }],
                 ..QueryResult::default()
             }),
@@ -515,6 +521,7 @@ fn dashboard_panels_render_grafana_style_widgets() {
                                 value: *value,
                             })
                             .collect(),
+                        legend: None,
                     },
                     PrometheusSeries {
                         metric: "cpu".into(),
@@ -527,6 +534,7 @@ fn dashboard_panels_render_grafana_style_widgets() {
                                 value: *value,
                             })
                             .collect(),
+                        legend: None,
                     },
                 ],
                 ..QueryResult::default()
@@ -650,4 +658,149 @@ fn focus_cycling_and_scrolling_update_highlight() {
     app.handle_key(key(KeyCode::Up));
     let system = render(&app, 120, 36);
     assert!(system.contains("CPU · per-core"));
+}
+
+#[test]
+fn docker_live_logs_pane_tails_selected_container() {
+    let mut app = sample_app();
+    app.handle_key(key(KeyCode::Char('5')));
+    let (id, name) = app
+        .selected_container()
+        .map(|container| (container.id.clone(), container.name.clone()))
+        .unwrap();
+    assert!(app.begin_docker_live_logs(&id, &name));
+    app.finish_docker_live_logs(
+        &id,
+        Ok(vec![
+            ContainerLog {
+                stream: "stdout".into(),
+                message: "live request served".into(),
+            },
+            ContainerLog {
+                stream: "stderr".into(),
+                message: "live error line".into(),
+            },
+        ]),
+    );
+    let text = render(&app, 140, 36);
+    assert!(text.contains(&format!("Logs · {name} · live")), "{text}");
+    assert!(text.contains("live request served"), "{text}");
+    assert!(text.contains("live error line"), "{text}");
+
+    // Tab focuses the log pane; arrows scroll it and Esc returns to the table.
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focus, 1);
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.log_scroll, 1);
+    app.handle_key(key(KeyCode::End));
+    assert_eq!(app.log_scroll, 0);
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.focus, 0);
+
+    // A different container resets the pane.
+    app.handle_key(key(KeyCode::Down));
+    let (next_id, next_name) = app
+        .selected_container()
+        .map(|container| (container.id.clone(), container.name.clone()))
+        .unwrap();
+    assert!(app.begin_docker_live_logs(&next_id, &next_name));
+    assert!(app.docker_live_logs.is_empty());
+    app.finish_docker_live_logs(
+        &id,
+        Ok(vec![ContainerLog {
+            stream: "stdout".into(),
+            message: "stale response".into(),
+        }]),
+    );
+    assert!(app.docker_live_logs.is_empty());
+}
+
+#[test]
+fn dashboard_view_locks_when_datasource_is_disconnected() {
+    let mut app = sample_app();
+    let panel = DashboardPanel {
+        id: "cpu".into(),
+        title: "CPU".into(),
+        description: None,
+        kind: PanelKind::Stat,
+        compatibility: PanelCompatibility {
+            level: CompatibilityLevel::Supported,
+            grafana_type: "stat".into(),
+            notes: vec![],
+        },
+        grid: GridPos {
+            x: 0,
+            y: 0,
+            w: 12,
+            h: 6,
+        },
+        unit: Some("percent".into()),
+        decimals: Some(1),
+        datasource: Some("prom".into()),
+        datasource_ref: None,
+        targets: vec![PanelTarget {
+            ref_id: "A".into(),
+            expr: "up".into(),
+            legend: None,
+            instant: false,
+            unit: None,
+            hidden: false,
+            datasource: None,
+            range: None,
+            step: None,
+        }],
+        thresholds: vec![],
+        legends: vec![],
+        value_mappings: vec![],
+        transformations: vec![],
+        unsupported: vec![],
+        repeat: None,
+        text: None,
+        requires_configuration: false,
+        styling: devop_loss::dashboard::PanelStyling::default(),
+    };
+    let dashboard = Dashboard {
+        name: "node".into(),
+        title: "Node Exporter".into(),
+        description: String::new(),
+        uid: None,
+        source: DashboardSource::Grafana,
+        imported_at: Utc::now(),
+        time_range: DashboardTimeRange::default(),
+        refresh: None,
+        variables: vec![],
+        panels: vec![panel],
+        datasource_mappings: BTreeMap::new(),
+        original: None,
+    };
+    app.set_dashboards(vec![dashboard]);
+    app.handle_key(key(KeyCode::Char('6')));
+    app.set_dashboard_results(vec![PanelResult {
+        panel_id: "cpu".into(),
+        panel_title: "CPU".into(),
+        state: PanelState::Success,
+        result: Some(QueryResult {
+            kind: QueryResultKind::Vector,
+            samples: vec![PrometheusSample {
+                metric: "up".into(),
+                labels: BTreeMap::new(),
+                timestamp: Utc::now(),
+                value: 1.0,
+                legend: None,
+            }],
+            ..QueryResult::default()
+        }),
+        ..PanelResult::default()
+    }]);
+    app.set_connectivity(BTreeMap::from([("prom".to_string(), false)]));
+    let locked = render(&app, 140, 42);
+    assert!(locked.contains("Dashboard locked"), "{locked}");
+    assert!(locked.contains("not connected"), "{locked}");
+    assert!(locked.contains("devop-loss connect"), "{locked}");
+    assert!(!locked.contains("1.0%"), "{locked}");
+
+    app.set_connectivity(BTreeMap::from([("prom".to_string(), true)]));
+    let unlocked = render(&app, 140, 42);
+    assert!(!unlocked.contains("Dashboard locked"), "{unlocked}");
+    assert!(unlocked.contains("1.0%"), "{unlocked}");
 }

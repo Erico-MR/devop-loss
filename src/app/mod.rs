@@ -70,7 +70,7 @@ impl View {
             View::Overview => 7,
             View::System => 4,
             View::Processes => 1,
-            View::Docker => 1,
+            View::Docker => 2,
             View::Dashboard => 1,
             View::Settings => 1,
         }
@@ -121,12 +121,19 @@ pub struct App {
     pub config: Config,
     pub config_path: Option<PathBuf>,
     pub used_defaults: bool,
-    pub registry: CollectorRegistry,
+    pub registry: Arc<CollectorRegistry>,
     pub system_collector: Option<Arc<SystemCollector>>,
     pub docker_collector: Option<Arc<DockerCollector>>,
     pub view: View,
     pub overlay: Option<Overlay>,
     pub paused: bool,
+    /// Live log pane in the Docker view (selected container logs, tailed).
+    pub docker_live_logs: Vec<ContainerLog>,
+    pub docker_live_logs_container: Option<String>,
+    pub docker_live_logs_name: Option<String>,
+    pub docker_live_logs_error: Option<String>,
+    pub docker_live_logs_loading: bool,
+    pub log_scroll: usize,
     pub last_update: Option<DateTime<Utc>>,
     pub last_attempt: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
@@ -160,6 +167,9 @@ pub struct App {
     pub dashboard_variable_overrides: BTreeMap<String, String>,
     pub dashboard_datasource_override: Option<String>,
     pub dashboard_loading: bool,
+    /// Datasource connectivity state, verified at runtime by health checks.
+    pub connected_datasources: BTreeMap<String, bool>,
+    pub connectivity_checked: bool,
 }
 
 impl App {
@@ -216,12 +226,18 @@ impl App {
             config,
             config_path,
             used_defaults,
-            registry,
+            registry: Arc::new(registry),
             system_collector,
             docker_collector,
             view: View::Overview,
             overlay: None,
             paused: false,
+            docker_live_logs: Vec::new(),
+            docker_live_logs_container: None,
+            docker_live_logs_name: None,
+            docker_live_logs_error: None,
+            docker_live_logs_loading: false,
+            log_scroll: 0,
             last_update: None,
             last_attempt: None,
             last_error: None,
@@ -255,7 +271,122 @@ impl App {
             dashboard_variable_overrides: BTreeMap::new(),
             dashboard_datasource_override: None,
             dashboard_loading: false,
+            connected_datasources: BTreeMap::new(),
+            connectivity_checked: false,
         }
+    }
+
+    /// Stores the result of a datasource health-check pass. Dashboards can only
+    /// run when every datasource they need is reachable.
+    pub fn set_connectivity(&mut self, connected: BTreeMap<String, bool>) {
+        self.connected_datasources = connected;
+        self.connectivity_checked = true;
+    }
+
+    /// Marks one datasource as reachable or unreachable after a failed query.
+    pub fn set_datasource_connected(&mut self, name: &str, connected: bool) {
+        self.connected_datasources
+            .insert(name.to_string(), connected);
+    }
+
+    /// Datasources required by the current dashboard (or the explicit override).
+    pub fn dashboard_required_datasources(&self) -> Vec<String> {
+        let Some(dashboard) = self.current_dashboard() else {
+            return Vec::new();
+        };
+        if let Some(overwrite) = &self.dashboard_datasource_override {
+            return vec![overwrite.clone()];
+        }
+        let mut names: Vec<String> = Vec::new();
+        for panel in &dashboard.panels {
+            if !panel.kind.needs_query() || panel.visible_targets().is_empty() {
+                continue;
+            }
+            if let Some(name) = &panel.datasource
+                && !names.contains(name)
+            {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    /// Returns a blocking reason when the current dashboard has no connected
+    /// datasource. Returns `None` while connectivity is unknown (first check
+    /// not finished) or when the dashboard needs no datasource.
+    pub fn dashboard_connection_issue(&self) -> Option<String> {
+        if !self.connectivity_checked {
+            return None;
+        }
+        let required = self.dashboard_required_datasources();
+        let missing: Vec<String> = required
+            .iter()
+            .filter(|name| {
+                !self
+                    .connected_datasources
+                    .get(*name)
+                    .copied()
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "datasource not connected: {}. Run `devop-loss connect --url http://<prometheus>:9090` or `devop-loss datasource test <name>`.",
+                missing.join(", ")
+            ))
+        }
+    }
+
+    /// Prepares the live Docker log pane for a container. Returns true when the
+    /// target changed, so the caller must fetch its logs.
+    pub fn begin_docker_live_logs(&mut self, container_id: &str, name: &str) -> bool {
+        if self.docker_live_logs_container.as_deref() == Some(container_id) {
+            return false;
+        }
+        self.docker_live_logs_container = Some(container_id.to_string());
+        self.docker_live_logs_name = Some(name.to_string());
+        self.docker_live_logs.clear();
+        self.docker_live_logs_error = None;
+        self.docker_live_logs_loading = true;
+        self.log_scroll = 0;
+        true
+    }
+
+    /// Applies a live log fetch result if it still matches the selected container.
+    pub fn finish_docker_live_logs(
+        &mut self,
+        container_id: &str,
+        result: Result<Vec<ContainerLog>, String>,
+    ) {
+        if self.docker_live_logs_container.as_deref() != Some(container_id) {
+            return;
+        }
+        self.docker_live_logs_loading = false;
+        match result {
+            Ok(mut logs) => {
+                if logs.len() > 300 {
+                    logs = logs.split_off(logs.len() - 300);
+                }
+                self.docker_live_logs = logs;
+                self.docker_live_logs_error = None;
+            }
+            Err(err) => {
+                self.docker_live_logs_error = Some(err);
+            }
+        }
+    }
+
+    /// Clears the live log pane when leaving the Docker view.
+    pub fn clear_docker_live_logs(&mut self) {
+        self.docker_live_logs.clear();
+        self.docker_live_logs_container = None;
+        self.docker_live_logs_name = None;
+        self.docker_live_logs_error = None;
+        self.docker_live_logs_loading = false;
+        self.log_scroll = 0;
     }
 
     /// Replaces the loaded dashboards (stored dashboards or test fixtures).
@@ -736,9 +867,13 @@ impl App {
     }
 
     pub fn switch_view(&mut self, view: View) {
+        if self.view == View::Docker && view != View::Docker {
+            self.clear_docker_live_logs();
+        }
         self.view = view;
         self.focus = 0;
         self.scroll = 0;
+        self.log_scroll = 0;
     }
 
     pub fn set_status(&mut self, message: impl Into<String>) {
@@ -903,7 +1038,10 @@ impl App {
             KeyCode::Char('1') => self.switch_view(View::Overview),
             KeyCode::Char('2') => self.switch_view(View::System),
             KeyCode::Char('4') => self.switch_view(View::Processes),
-            KeyCode::Char('5') => self.switch_view(View::Docker),
+            KeyCode::Char('5') => {
+                self.switch_view(View::Docker);
+                self.focus = 0;
+            }
             KeyCode::Char('6') => self.switch_to_dashboard_view(),
             KeyCode::Char('0') => self.switch_view(View::Settings),
             KeyCode::Char(_digit @ ('3' | '7' | '8' | '9')) => {
@@ -942,7 +1080,9 @@ impl App {
                 }
             }
             KeyCode::Esc => {
-                if self.view == View::Processes && !self.process_filter.is_empty() {
+                if self.view == View::Docker && self.focus == 1 {
+                    self.focus = 0;
+                } else if self.view == View::Processes && !self.process_filter.is_empty() {
                     self.process_filter.clear();
                     self.selected_process = 0;
                     self.clamp_selection();
@@ -1004,13 +1144,29 @@ impl App {
                 _ => {}
             },
             View::Docker => match key.code {
-                KeyCode::Char('/') => {
+                KeyCode::Char('/') if self.focus == 0 => {
                     self.container_filter_backup = self.container_filter.clone();
                     self.container_filter_input = true;
                     self.set_status(
                         "Filter containers: type name, image, state or ID, Enter to apply, Esc to cancel",
                     );
                 }
+                KeyCode::Up | KeyCode::Char('k') if self.focus == 1 => {
+                    self.log_scroll = self.log_scroll.saturating_add(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') if self.focus == 1 => {
+                    self.log_scroll = self.log_scroll.saturating_sub(1);
+                }
+                KeyCode::PageUp if self.focus == 1 => {
+                    self.log_scroll = self.log_scroll.saturating_add(10);
+                }
+                KeyCode::PageDown if self.focus == 1 => {
+                    self.log_scroll = self.log_scroll.saturating_sub(10);
+                }
+                KeyCode::Home if self.focus == 1 => {
+                    self.log_scroll = self.docker_live_logs.len();
+                }
+                KeyCode::End if self.focus == 1 => self.log_scroll = 0,
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.selected_container = self.selected_container.saturating_sub(1);
                 }

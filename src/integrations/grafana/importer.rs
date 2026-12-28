@@ -10,8 +10,9 @@ use serde_json::Value;
 use crate::core::error::redact_text;
 use crate::dashboard::model::{
     CompatibilityLevel, CompatibilityReport, Dashboard, DashboardPanel, DashboardSource,
-    DashboardTimeRange, DashboardVariable, GridPos, PanelCompatibility, PanelRef, PanelTarget,
-    PanelTarget as NativeTarget, Threshold, is_supported_transformation, slugify, unique_id,
+    DashboardTimeRange, DashboardVariable, FieldOverride, GridPos, PanelCompatibility, PanelRef,
+    PanelStyling, PanelTarget, PanelTarget as NativeTarget, Threshold, TransformationSpec,
+    ValueMappingSpec, is_supported_transformation, slugify, unique_id,
 };
 use crate::datasources::registry::DatasourceRegistry;
 use crate::datasources::resolver::{DatasourceResolver, Resolution};
@@ -151,7 +152,7 @@ fn variable_references(text: &str) -> Vec<String> {
     refs
 }
 
-fn thresholds_from_panel(panel: &GrafanaPanel) -> Vec<Threshold> {
+fn thresholds_and_mode(panel: &GrafanaPanel) -> (Vec<Threshold>, Option<String>) {
     let collect = |thresholds: &GrafanaThresholds| -> Vec<Threshold> {
         thresholds
             .steps
@@ -162,18 +163,167 @@ fn thresholds_from_panel(panel: &GrafanaPanel) -> Vec<Threshold> {
             })
             .collect()
     };
+    let mode_of = |thresholds: &GrafanaThresholds| -> Option<String> {
+        let mode = thresholds.mode.trim().to_ascii_lowercase();
+        (!mode.is_empty()).then_some(mode)
+    };
     if let Some(thresholds) = &panel.field_config.defaults.thresholds
         && !thresholds.steps.is_empty()
     {
-        return collect(thresholds);
+        return (collect(thresholds), mode_of(thresholds));
     }
     if let Some(value) = panel.options.get("thresholds")
         && let Ok(thresholds) = serde_json::from_value::<GrafanaThresholds>(value.clone())
         && !thresholds.steps.is_empty()
     {
-        return collect(&thresholds);
+        return (collect(&thresholds), mode_of(&thresholds));
     }
-    Vec::new()
+    (Vec::new(), None)
+}
+
+fn value_mapping_specs(raw: &[Value]) -> (Vec<ValueMappingSpec>, Vec<String>) {
+    let mut specs = Vec::new();
+    let mut descriptions = Vec::new();
+    for value in raw {
+        let mapping_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let options = value.get("options").cloned().unwrap_or(Value::Null);
+        let description = describe_value_mapping(value);
+        descriptions.push(description.clone());
+        specs.push(ValueMappingSpec {
+            mapping_type,
+            options,
+            description,
+        });
+    }
+    (specs, descriptions)
+}
+
+fn parse_field_overrides(raw: &[Value]) -> (Vec<FieldOverride>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    for value in raw {
+        let matcher_id = value
+            .pointer("/matcher/id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let matcher_options = value
+            .pointer("/matcher/options")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if !matches!(matcher_id.as_str(), "byName" | "byRegexp") {
+            notes.push(format!(
+                "field override matcher `{matcher_id}` is not applied in the terminal"
+            ));
+            continue;
+        }
+        let mut over = FieldOverride {
+            matcher_id,
+            matcher_options,
+            ..FieldOverride::default()
+        };
+        let mut has_any = false;
+        if let Some(properties) = value.get("properties").and_then(Value::as_array) {
+            for prop in properties {
+                let id = prop.get("id").and_then(Value::as_str).unwrap_or("");
+                let property_value = prop.get("value").cloned().unwrap_or(Value::Null);
+                match id {
+                    "unit" => {
+                        over.unit = property_value
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|unit| !unit.is_empty())
+                            .map(str::to_string);
+                        has_any = true;
+                    }
+                    "decimals" => {
+                        over.decimals = property_value.as_u64().map(|value| value as u32);
+                        has_any = true;
+                    }
+                    "min" => {
+                        over.min = property_value.as_f64();
+                        has_any = true;
+                    }
+                    "max" => {
+                        over.max = property_value.as_f64();
+                        has_any = true;
+                    }
+                    "displayName" => {
+                        over.display_name = property_value
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_string);
+                        has_any = true;
+                    }
+                    "thresholds" => {
+                        if let Ok(thresholds) =
+                            serde_json::from_value::<GrafanaThresholds>(property_value)
+                        {
+                            over.thresholds = thresholds
+                                .steps
+                                .iter()
+                                .map(|step| Threshold {
+                                    color: step.color.clone(),
+                                    value: step.value,
+                                })
+                                .collect();
+                            let mode = thresholds.mode.trim().to_ascii_lowercase();
+                            if !mode.is_empty() {
+                                over.threshold_mode = Some(mode);
+                            }
+                            has_any = true;
+                        }
+                    }
+                    "mappings" => {
+                        if let Some(items) = property_value.as_array() {
+                            let (specs, _) = value_mapping_specs(items);
+                            over.mappings = specs;
+                            has_any = true;
+                        }
+                    }
+                    "color" => {
+                        if let Some(mode) = property_value.get("mode").and_then(Value::as_str) {
+                            over.color_mode = Some(mode.to_string());
+                            has_any = true;
+                        }
+                        if let Some(fixed) =
+                            property_value.get("fixedColor").and_then(Value::as_str)
+                        {
+                            over.fixed_color = Some(fixed.to_string());
+                            has_any = true;
+                        }
+                        if let Some(text) = property_value.as_str() {
+                            over.color_mode = Some("fixed".to_string());
+                            over.fixed_color = Some(text.to_string());
+                            has_any = true;
+                        }
+                    }
+                    other => {
+                        if !other.starts_with("custom.")
+                            && !other.starts_with("links")
+                            && !matches!(other, "noValue" | "nullValueMode" | "filterable")
+                        {
+                            notes.push(format!(
+                                "field override property `{other}` is not rendered in the terminal"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if has_any {
+            out.push(over);
+        }
+    }
+    (out, notes)
 }
 
 fn describe_value_mapping(value: &Value) -> String {
@@ -319,32 +469,20 @@ fn convert_panel(
     let datasource = resolution.name().map(str::to_string);
     let datasource_ref = base_ref.as_ref().map(|reference| reference.label());
 
-    // Report target-level datasource differences.
-    let target_refs: BTreeSet<String> = panel
-        .targets
-        .iter()
-        .filter(|target| !target.hide)
-        .filter_map(|target| {
-            target_datasource(panel, target.datasource.as_ref()).map(|r| r.label())
-        })
-        .collect();
-    if target_refs.len() > 1 {
-        notes.push(format!(
-            "targets reference {} different datasources; the first resolved one is used",
-            target_refs.len()
-        ));
-        if level == CompatibilityLevel::Supported {
-            level = CompatibilityLevel::Partial;
-        }
-    }
-
     let mut targets = Vec::new();
+    let mut target_datasources: BTreeSet<String> = BTreeSet::new();
     for (target_index, target) in panel.targets.iter().enumerate() {
         let expr = target.expr.clone().unwrap_or_default();
         let legend = target
             .legend_format
             .clone()
             .filter(|legend| !legend.trim().is_empty());
+        let target_ref = target_datasource(panel, target.datasource.as_ref());
+        let target_resolution = resolver.resolve(target_ref.as_ref());
+        let target_ds = target_resolution.name().map(str::to_string);
+        if let Some(name) = &target_ds {
+            target_datasources.insert(name.clone());
+        }
         targets.push(NativeTarget {
             ref_id: if target.ref_id.trim().is_empty() {
                 ((b'A' + target_index as u8) as char).to_string()
@@ -356,7 +494,19 @@ fn convert_panel(
             instant: target.instant || target.range == Some(false),
             unit: None,
             hidden: target.hide,
+            datasource: target_ds,
+            range: target.range,
+            step: target
+                .interval
+                .clone()
+                .filter(|interval| !interval.trim().is_empty()),
         });
+    }
+    if target_datasources.len() > 1 {
+        notes.push(format!(
+            "{} targets use different datasources; each target is queried on its own datasource",
+            target_datasources.len()
+        ));
     }
 
     let legends: Vec<String> = targets
@@ -364,45 +514,85 @@ fn convert_panel(
         .filter_map(|target| target.legend.clone())
         .collect();
 
-    let unit = panel
-        .field_config
-        .defaults
-        .unit
+    let defaults = &panel.field_config.defaults;
+    let unit = defaults.unit.clone().filter(|unit| !unit.trim().is_empty());
+    let decimals = defaults.decimals;
+    let display_name = defaults
+        .display_name
         .clone()
-        .filter(|unit| !unit.trim().is_empty());
-    let decimals = panel.field_config.defaults.decimals;
-    let thresholds = thresholds_from_panel(panel);
-    let value_mappings: Vec<String> = panel
-        .field_config
-        .defaults
-        .mappings
-        .iter()
-        .map(describe_value_mapping)
-        .collect();
+        .filter(|name| !name.trim().is_empty());
+    let min = defaults.min;
+    let max = defaults.max;
+    let color_mode = defaults
+        .color
+        .as_ref()
+        .and_then(|color| color.mode.clone())
+        .filter(|mode| !mode.trim().is_empty());
+    let fixed_color = defaults
+        .color
+        .as_ref()
+        .and_then(|color| color.fixed_color.clone())
+        .filter(|color| !color.trim().is_empty());
+    let (thresholds, threshold_mode) = thresholds_and_mode(panel);
+    let (value_mapping_specs, value_mappings) = value_mapping_specs(&defaults.mappings);
+    let (field_overrides, override_notes) = parse_field_overrides(&panel.field_config.overrides);
+    notes.extend(override_notes);
+
+    let reduce_calc = panel
+        .options
+        .pointer("/reduceOptions/calcs/0")
+        .and_then(Value::as_str)
+        .filter(|calc| !calc.trim().is_empty())
+        .map(str::to_string);
+    let text_mode = panel
+        .options
+        .get("textMode")
+        .and_then(Value::as_str)
+        .filter(|mode| !mode.trim().is_empty())
+        .map(str::to_string);
+    let legend_mode = panel
+        .options
+        .pointer("/legend/displayMode")
+        .and_then(Value::as_str)
+        .filter(|mode| !mode.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            panel
+                .options
+                .get("showLegend")
+                .and_then(Value::as_bool)
+                .filter(|show| !*show)
+                .map(|_| "hidden".to_string())
+        });
+    let orientation = panel
+        .options
+        .get("orientation")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string);
 
     let mut transformations = Vec::new();
+    let mut transformation_specs = Vec::new();
     let mut unsupported = Vec::new();
     for transformation in &panel.transformations {
+        if transformation.disabled {
+            continue;
+        }
         let id_value = transformation.id.trim();
         if id_value.is_empty() {
             continue;
         }
         transformations.push(id_value.to_string());
+        transformation_specs.push(TransformationSpec {
+            id: id_value.to_string(),
+            options: transformation.options.clone(),
+        });
         if !is_supported_transformation(id_value) {
             unsupported.push(format!("unsupported transformation `{id_value}`"));
             notes.push(format!("transformation `{id_value}` is not applied"));
             if level == CompatibilityLevel::Supported {
                 level = CompatibilityLevel::Partial;
             }
-        }
-    }
-    if !panel.field_config.overrides.is_empty() {
-        notes.push(format!(
-            "{} field override(s) are kept as metadata only",
-            panel.field_config.overrides.len()
-        ));
-        if level == CompatibilityLevel::Supported {
-            level = CompatibilityLevel::Partial;
         }
     }
     if let Some(repeat) = panel.repeat.as_deref().filter(|r| !r.trim().is_empty()) {
@@ -486,6 +676,21 @@ fn convert_panel(
             .filter(|repeat| !repeat.trim().is_empty()),
         text,
         requires_configuration,
+        styling: PanelStyling {
+            min,
+            max,
+            display_name,
+            color_mode,
+            fixed_color,
+            threshold_mode,
+            reduce_calc,
+            text_mode,
+            legend_mode,
+            orientation,
+            value_mapping_specs,
+            field_overrides,
+            transformation_specs,
+        },
     })
 }
 
@@ -702,8 +907,16 @@ mod tests {
         assert_eq!(cpu.thresholds.len(), 2);
         assert_eq!(cpu.value_mappings.len(), 1);
         assert!(cpu.transformations.contains(&"merge".to_string()));
-        assert!(cpu.unsupported.iter().any(|u| u.contains("renameByRegex")));
-        assert_eq!(cpu.compatibility.level, CompatibilityLevel::Partial);
+        assert!(cpu.transformations.contains(&"renameByRegex".to_string()));
+        assert!(cpu.unsupported.is_empty());
+        assert_eq!(cpu.compatibility.level, CompatibilityLevel::Supported);
+        assert_eq!(cpu.styling.threshold_mode.as_deref(), Some("absolute"));
+        assert_eq!(cpu.styling.value_mapping_specs.len(), 1);
+        assert_eq!(cpu.styling.transformation_specs.len(), 2);
+        assert_eq!(
+            cpu.targets[0].datasource.as_deref(),
+            Some("prometheus-prod")
+        );
 
         let memory = dashboard.panel("memory-usage").unwrap();
         assert!(memory.requires_configuration);
@@ -715,8 +928,8 @@ mod tests {
         assert!(notes.text.as_deref().unwrap().contains("## Notes"));
 
         let pie = dashboard.panel("disk-usage").unwrap();
-        assert_eq!(pie.kind, crate::dashboard::model::PanelKind::Unsupported);
-        assert_eq!(pie.compatibility.level, CompatibilityLevel::Unsupported);
+        assert_eq!(pie.kind, crate::dashboard::model::PanelKind::PieChart);
+        assert_eq!(pie.compatibility.level, CompatibilityLevel::Supported);
 
         let repeated = dashboard.panel("cpu-usage-2").unwrap();
         assert_eq!(repeated.repeat.as_deref(), Some("instance"));
@@ -735,11 +948,11 @@ mod tests {
 
         // Report.
         assert_eq!(report.panels, 5);
-        assert_eq!(report.imported_panels.len(), 2); // notes text panel + memory (needs config)
-        assert!(!report.partial_panels.is_empty());
-        assert_eq!(report.unsupported_panels.len(), 1);
-        assert_eq!(report.unsupported_visualizations, vec!["piechart"]);
-        assert_eq!(report.unsupported_transformations, vec!["renameByRegex"]);
+        assert_eq!(report.imported_panels.len(), 4);
+        assert_eq!(report.partial_panels.len(), 1);
+        assert_eq!(report.unsupported_panels.len(), 0);
+        assert!(report.unsupported_visualizations.is_empty());
+        assert!(report.unsupported_transformations.is_empty());
         assert!(
             report
                 .missing_datasources

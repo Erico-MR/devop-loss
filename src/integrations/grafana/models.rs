@@ -106,6 +106,14 @@ pub struct GrafanaThresholds {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GrafanaFieldColor {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(rename = "fixedColor", default)]
+    pub fixed_color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GrafanaFieldDefaults {
     #[serde(default)]
     pub unit: Option<String>,
@@ -115,6 +123,10 @@ pub struct GrafanaFieldDefaults {
     pub min: Option<f64>,
     #[serde(default)]
     pub max: Option<f64>,
+    #[serde(rename = "displayName", default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub color: Option<GrafanaFieldColor>,
     #[serde(default)]
     pub thresholds: Option<GrafanaThresholds>,
     #[serde(default)]
@@ -155,6 +167,8 @@ pub struct GrafanaTarget {
     pub hide: bool,
     #[serde(default)]
     pub datasource: Option<GrafanaDatasourceRef>,
+    #[serde(default)]
+    pub interval: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

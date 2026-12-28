@@ -1,7 +1,5 @@
 //! Rendering functions for the terminal UI.
 
-use std::collections::BTreeMap;
-
 use chrono::Utc;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -14,8 +12,9 @@ use crate::collectors::docker::DockerContainer;
 use crate::collectors::system::{DiskInfo, NetworkInfo, ProcessInfo};
 use crate::core::{CollectorHealth, HealthState};
 use crate::dashboard::{
-    DashboardPanel, PanelKind, PanelResult, PanelState, format_unit_value, render_panel_body,
-    render_panel_detail,
+    DashboardPanel, PanelKind, PanelResult, PanelState, ResolvedField, format_unit_value,
+    panel_calc, render_panel_body, render_panel_detail, resolve_sample_field, resolve_series_field,
+    series_calc_value,
 };
 use crate::format::{
     format_bar, format_bytes, format_duration, format_percent, format_rate, format_sparkline,
@@ -1468,6 +1467,8 @@ fn render_docker(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         Constraint::Min(12),
         Constraint::Length(4),
     ];
+    let panes =
+        Layout::horizontal([Constraint::Percentage(64), Constraint::Percentage(36)]).split(body);
     let title = format!("Docker · {} containers", snapshot.containers.len());
     let block = panel_block(&title, app.focus == 0, theme);
     let table = Table::new(rows, widths)
@@ -1479,7 +1480,91 @@ fn render_docker(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let mut state = TableState::default();
     let selected = app.selected_container.min(filtered.len().saturating_sub(1));
     state = state.with_selected(Some(selected));
-    frame.render_stateful_widget(table, body, &mut state);
+    frame.render_stateful_widget(table, panes[0], &mut state);
+
+    let selected_container = filtered.get(selected).copied();
+    render_docker_live_logs(
+        frame,
+        panes[1],
+        app,
+        theme,
+        selected_container.map(|container| container.name.as_str()),
+    );
+}
+
+fn render_docker_live_logs(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    theme: &Theme,
+    container_name: Option<&str>,
+) {
+    let scroll_hint = if app.log_scroll > 0 {
+        format!(" · ↑{}", app.log_scroll)
+    } else {
+        String::new()
+    };
+    let title = match container_name {
+        Some(name) => format!("Logs · {name} · live{scroll_hint}"),
+        None => "Logs".to_string(),
+    };
+    let block = panel_block(
+        &truncate(&title, area.width.saturating_sub(4) as usize),
+        app.focus == 1,
+        theme,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if container_name.is_none() {
+        lines.push(Line::from(Span::styled(
+            " Select a container to see its logs.",
+            muted_style(theme),
+        )));
+    } else if let Some(error) = &app.docker_live_logs_error {
+        lines.push(Line::from(Span::styled(
+            format!(
+                " {}",
+                truncate(error, inner.width.saturating_sub(2) as usize)
+            ),
+            Style::default().fg(theme.critical),
+        )));
+    } else if app.docker_live_logs.is_empty() {
+        let message = if app.docker_live_logs_loading {
+            " Loading logs..."
+        } else {
+            " No log lines yet (container may be silent or stopped)."
+        };
+        lines.push(Line::from(Span::styled(message, muted_style(theme))));
+    } else {
+        let visible = inner.height as usize;
+        let total = app.docker_live_logs.len();
+        let max_scroll = total.saturating_sub(visible);
+        let scroll_up = app.log_scroll.min(max_scroll);
+        let end = total - scroll_up;
+        let start = end.saturating_sub(visible);
+        let width = inner.width.saturating_sub(1) as usize;
+        for log in &app.docker_live_logs[start..end] {
+            let is_error = log.stream.eq_ignore_ascii_case("stderr");
+            let prefix = if is_error { "! " } else { "  " };
+            let style = if is_error {
+                Style::default().fg(theme.warning)
+            } else {
+                base_style(theme)
+            };
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{prefix}{}",
+                    truncate(&log.message, width.saturating_sub(2))
+                ),
+                style,
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).style(base_style(theme)), inner);
 }
 
 fn docker_container_row(container: &DockerContainer, theme: &Theme) -> Row<'static> {
@@ -1490,7 +1575,16 @@ fn docker_container_row(container: &DockerContainer, theme: &Theme) -> Row<'stat
             .ports
             .iter()
             .take(2)
-            .map(|port| port.label())
+            .map(|port| {
+                let label = port.label();
+                match label.split_once("->") {
+                    Some((left, right)) => {
+                        let public = left.rsplit_once(':').map(|(_, port)| port).unwrap_or(left);
+                        format!("{public}->{right}")
+                    }
+                    None => label,
+                }
+            })
             .collect::<Vec<_>>()
             .join(",");
         if container.ports.len() > 2 {
@@ -1846,6 +1940,45 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         return;
     }
 
+    if let Some(issue) = app.dashboard_connection_issue() {
+        let hint_name = app
+            .dashboard_required_datasources()
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "prometheus".to_string());
+        let url = app
+            .datasource_registry
+            .get(&hint_name)
+            .map(|ds| ds.url.clone())
+            .unwrap_or_else(|| "http://localhost:9090".to_string());
+        render_panel(
+            frame,
+            area,
+            &format!("Dashboard locked · {}", dashboard.title),
+            true,
+            theme,
+            vec![
+                Line::from(Span::styled(
+                    " Prometheus datasource is not connected.",
+                    Style::default()
+                        .fg(theme.warning)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(format!(" {issue}"), muted_style(theme))),
+                Line::from(Span::styled(
+                    format!(" Connect it: devop-loss connect --url {url} --name {hint_name}"),
+                    Style::default().fg(theme.accent),
+                )),
+                Line::from(Span::styled(
+                    " JSON dashboards unlock automatically after the connection test succeeds.",
+                    muted_style(theme),
+                )),
+            ],
+            0,
+        );
+        return;
+    }
+
     let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
     let variables: Vec<String> = dashboard
         .variables
@@ -2010,9 +2143,10 @@ fn render_standard_panel(
         (PanelKind::TimeSeries, Some(data)) if !data.series.is_empty() && inner.height >= 5 => {
             render_timeseries_chart(frame, inner, panel, data, theme, unicode);
         }
-        (PanelKind::Gauge | PanelKind::BarChart, Some(data))
-            if !data.samples.is_empty() || !data.series.is_empty() =>
-        {
+        (
+            PanelKind::Gauge | PanelKind::BarChart | PanelKind::PieChart | PanelKind::Histogram,
+            Some(data),
+        ) if !data.samples.is_empty() || !data.series.is_empty() => {
             let lines = render_gauge_lines(
                 panel,
                 data,
@@ -2063,17 +2197,6 @@ fn grafana_color(name: &str) -> Option<Color> {
     })
 }
 
-fn threshold_color_for(panel: &DashboardPanel, value: f64) -> Option<Color> {
-    let mut best: Option<(f64, Option<Color>)> = None;
-    for step in &panel.thresholds {
-        let limit = step.value.unwrap_or(f64::NEG_INFINITY);
-        if value >= limit && best.is_none_or(|(current, _)| limit >= current) {
-            best = Some((limit, step.color.as_deref().and_then(grafana_color)));
-        }
-    }
-    best.and_then(|(_, color)| color)
-}
-
 fn contrast_fg(background: Color) -> Color {
     match background {
         Color::Yellow
@@ -2097,58 +2220,51 @@ fn series_palette() -> [Color; 7] {
     ]
 }
 
-fn series_label(labels: &BTreeMap<String, String>, metric: &str) -> String {
-    for key in ["mountpoint", "mode", "name", "cpu"] {
-        if let Some(value) = labels.get(key) {
-            return truncate(value, 20);
-        }
-    }
-    if labels.len() == 1
-        && let Some(value) = labels.values().next()
-    {
-        return truncate(value, 20);
-    }
-    if !metric.is_empty() {
-        return truncate(metric, 24);
-    }
-    if labels.is_empty() {
-        return "value".to_string();
-    }
-    labels
-        .iter()
-        .take(2)
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(" ")
+struct PanelDisplayValue {
+    label: String,
+    value: f64,
+    field: ResolvedField,
 }
 
-/// Values to display for a panel: latest point of each series, then samples.
-fn panel_values(data: &QueryResult) -> Vec<(String, f64)> {
+/// Values to display for a panel: reduced series values, then instant samples.
+fn panel_values(panel: &DashboardPanel, data: &QueryResult) -> Vec<PanelDisplayValue> {
+    let calc = panel_calc(panel);
     let mut values = Vec::new();
     for series in &data.series {
-        if let Some(point) = series.points.last() {
-            values.push((series_label(&series.labels, &series.metric), point.value));
+        if let Some(value) = series_calc_value(series, calc) {
+            let field = resolve_series_field(panel, series);
+            values.push(PanelDisplayValue {
+                label: field.name.clone(),
+                value,
+                field,
+            });
         }
     }
     for sample in &data.samples {
-        // Instant queries on computed expressions keep only generic labels
-        // (instance/job) and an expression as metric: do not show that in a
-        // stat tile or gauge label. Keep only meaningful labels.
-        let meaningful = ["mountpoint", "mode", "name", "cpu"]
-            .iter()
-            .any(|key| sample.labels.contains_key(*key))
-            || sample.labels.len() == 1;
-        let label = if meaningful {
-            series_label(&sample.labels, &sample.metric)
-        } else {
-            String::new()
+        let field = resolve_sample_field(panel, sample);
+        values.push(PanelDisplayValue {
+            label: field.name.clone(),
+            value: sample.value,
+            field,
+        });
+    }
+    if panel.kind == PanelKind::Histogram {
+        let bound = |text: &str| -> f64 {
+            if text.eq_ignore_ascii_case("+inf") {
+                f64::INFINITY
+            } else {
+                text.parse::<f64>().unwrap_or(f64::INFINITY)
+            }
         };
-        values.push((label, sample.value));
+        values.sort_by(|left, right| bound(&left.label).total_cmp(&bound(&right.label)));
     }
     values
 }
 
-fn gauge_max(panel: &DashboardPanel, values: &[(String, f64)]) -> f64 {
+fn gauge_max(panel: &DashboardPanel, values: &[PanelDisplayValue]) -> f64 {
+    if let Some(max) = panel.styling.max {
+        return max;
+    }
     match panel.unit.as_deref() {
         Some("percent") | Some("percentunit") => 100.0,
         _ => {
@@ -2158,10 +2274,7 @@ fn gauge_max(panel: &DashboardPanel, values: &[(String, f64)]) -> f64 {
                 .filter_map(|threshold| threshold.value)
                 .filter(|value| *value > 0.0)
                 .fold(0.0f64, f64::max);
-            let fallback = values
-                .iter()
-                .map(|(_, value)| *value)
-                .fold(0.0f64, f64::max);
+            let fallback = values.iter().map(|item| item.value).fold(0.0f64, f64::max);
             thresholds.max(fallback)
         }
     }
@@ -2175,53 +2288,61 @@ fn render_gauge_lines(
     unicode: bool,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let values = panel_values(data);
+    let values = panel_values(panel, data);
     if values.is_empty() {
         return vec![Line::from(Span::styled(
             "No data returned",
             muted_style(theme),
         ))];
     }
-    let unit = panel.unit.as_deref();
     let label_width = (width / 4).clamp(6, 18);
     let value_width = 10usize.min(width / 3).max(5);
     let bar_width = width.saturating_sub(label_width + value_width + 2).max(4);
     let (full, empty) = if unicode { ('█', '░') } else { ('#', '-') };
     let palette = series_palette();
-    let max = if panel.kind == PanelKind::BarChart {
-        values
-            .iter()
-            .map(|(_, value)| *value)
-            .fold(0.0f64, f64::max)
-    } else {
-        gauge_max(panel, &values)
+    let data_max = values.iter().map(|item| item.value).fold(0.0f64, f64::max);
+    let pie_total: f64 = values.iter().map(|item| item.value.max(0.0)).sum();
+    let max = match panel.kind {
+        PanelKind::BarChart | PanelKind::Histogram => panel.styling.max.unwrap_or(data_max),
+        PanelKind::PieChart => pie_total,
+        _ => gauge_max(panel, &values),
     };
     let mut lines = Vec::new();
-    for (index, (label, value)) in values.into_iter().take(height.max(1)).enumerate() {
-        let scaled = if unit == Some("percentunit") {
-            value * 100.0
-        } else {
-            value
-        };
-        let ratio = if max > 0.0 {
-            (scaled / max).clamp(0.0, 1.0)
+    for (index, item) in values.into_iter().take(height.max(1)).enumerate() {
+        let ratio = if panel.kind == PanelKind::PieChart {
+            if pie_total > 0.0 {
+                (item.value.max(0.0) / pie_total).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else if max > 0.0 {
+            (item.value / max).clamp(0.0, 1.0)
         } else {
             0.0
         };
         let filled = (ratio * bar_width as f64).round() as usize;
-        let color = threshold_color_for(panel, value)
-            .or_else(|| {
-                panel
-                    .thresholds
-                    .is_empty()
-                    .then(|| palette[index % palette.len()])
-            })
-            .unwrap_or(theme.ok);
+        let color = item
+            .field
+            .color(item.value)
+            .as_deref()
+            .and_then(grafana_color)
+            .unwrap_or_else(|| {
+                if item.field.thresholds.is_empty() {
+                    palette[index % palette.len()]
+                } else {
+                    theme.ok
+                }
+            });
+        let value_text = if panel.kind == PanelKind::PieChart {
+            format!("{:>5.1}%", ratio * 100.0)
+        } else {
+            item.field.format(item.value)
+        };
         lines.push(Line::from(vec![
             Span::styled(
                 format!(
                     "{:<width$}",
-                    truncate(&label, label_width),
+                    truncate(&item.label, label_width),
                     width = label_width
                 ),
                 Style::default().fg(theme.fg),
@@ -2232,11 +2353,7 @@ fn render_gauge_lines(
                 Style::default().fg(theme.border),
             ),
             Span::styled(
-                format!(
-                    " {:>width$}",
-                    format_unit_value(value, unit, panel.decimals),
-                    width = value_width
-                ),
+                format!(" {:>width$}", value_text, width = value_width),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ),
         ]));
@@ -2254,12 +2371,14 @@ fn render_stat_panel(
 ) {
     let success = result.is_some_and(|result| result.state == PanelState::Success);
     let values = match result.and_then(|result| result.result.as_ref()) {
-        Some(data) if success && !data.is_empty() => panel_values(data),
+        Some(data) if success && !data.is_empty() => panel_values(panel, data),
         _ => Vec::new(),
     };
     let Some(background) = values
         .first()
-        .and_then(|(_, value)| threshold_color_for(panel, *value))
+        .and_then(|item| item.field.color(item.value))
+        .as_deref()
+        .and_then(grafana_color)
     else {
         render_standard_panel(frame, area, panel, result, focused, theme, true);
         return;
@@ -2283,20 +2402,26 @@ fn render_stat_panel(
         )));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let unit = panel.unit.as_deref();
+    let text_mode = panel
+        .styling
+        .text_mode
+        .as_deref()
+        .unwrap_or("value_and_name");
     let max_values = ((inner.height as usize + 1) / 3).max(1);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    for (index, (label, value)) in values.iter().take(max_values).enumerate() {
+    for (index, item) in values.iter().take(max_values).enumerate() {
         if index > 0 && inner.height >= 6 {
             lines.push(Line::from(""));
         }
-        lines.push(Line::from(Span::styled(
-            format_unit_value(*value, unit, panel.decimals),
-            Style::default().fg(fg).add_modifier(Modifier::BOLD),
-        )));
-        if !label.is_empty() {
+        if text_mode != "name" {
             lines.push(Line::from(Span::styled(
-                truncate(label, inner.width.saturating_sub(2) as usize),
+                item.field.format(item.value),
+                Style::default().fg(fg).add_modifier(Modifier::BOLD),
+            )));
+        }
+        if !item.label.is_empty() && text_mode != "value" {
+            lines.push(Line::from(Span::styled(
+                truncate(&item.label, inner.width.saturating_sub(2) as usize),
                 Style::default().bg(background).fg(fg),
             )));
         }
@@ -2327,6 +2452,8 @@ fn render_timeseries_chart(
     let mut series_points: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut last_values: Vec<f64> = Vec::new();
+    let mut fields: Vec<ResolvedField> = Vec::new();
+    let mut colors: Vec<Color> = Vec::new();
     for series in &data.series {
         let points: Vec<(f64, f64)> = series
             .points
@@ -2337,8 +2464,17 @@ fn render_timeseries_chart(
         if points.is_empty() {
             continue;
         }
-        names.push(series_label(&series.labels, &series.metric));
-        last_values.push(points.last().map(|(_, value)| *value).unwrap_or(0.0));
+        let field = resolve_series_field(panel, series);
+        let last = points.last().map(|(_, value)| *value).unwrap_or(0.0);
+        let color = field
+            .color(last)
+            .as_deref()
+            .and_then(grafana_color)
+            .unwrap_or(palette[series_points.len() % palette.len()]);
+        names.push(field.name.clone());
+        last_values.push(last);
+        fields.push(field);
+        colors.push(color);
         series_points.push(points);
         if series_points.len() >= 8 {
             break;
@@ -2348,31 +2484,38 @@ fn render_timeseries_chart(
         return;
     }
     let unit = panel.unit.as_deref();
+    let legend_hidden = panel
+        .styling
+        .legend_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("hidden"));
     let legend_limit = if inner.height >= 8 { 2 } else { 1 };
     let mut legend_lines: Vec<Line<'static>> = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
     let mut current_width = 0usize;
     let marker = if unicode { '●' } else { '*' };
-    for (index, name) in names.iter().enumerate() {
-        let color = palette[index % palette.len()];
-        let text = format!(
-            "{marker} {} {}  ",
-            truncate(name, 14),
-            format_unit_value(last_values[index], unit, panel.decimals)
-        );
-        let span_width = text.chars().count();
-        if current_width + span_width > inner.width as usize && !current.is_empty() {
-            legend_lines.push(Line::from(std::mem::take(&mut current)));
-            current_width = 0;
-            if legend_lines.len() >= legend_limit {
-                break;
+    if !legend_hidden {
+        for (index, name) in names.iter().enumerate() {
+            let color = colors[index];
+            let text = format!(
+                "{marker} {} {}  ",
+                truncate(name, 14),
+                fields[index].format(last_values[index])
+            );
+            let span_width = text.chars().count();
+            if current_width + span_width > inner.width as usize && !current.is_empty() {
+                legend_lines.push(Line::from(std::mem::take(&mut current)));
+                current_width = 0;
+                if legend_lines.len() >= legend_limit {
+                    break;
+                }
             }
+            current.push(Span::styled(text, Style::default().fg(color)));
+            current_width += span_width;
         }
-        current.push(Span::styled(text, Style::default().fg(color)));
-        current_width += span_width;
-    }
-    if legend_lines.len() < legend_limit && !current.is_empty() {
-        legend_lines.push(Line::from(current));
+        if legend_lines.len() < legend_limit && !current.is_empty() {
+            legend_lines.push(Line::from(current));
+        }
     }
     let legend_height = legend_lines.len() as u16;
     if inner.height <= legend_height + 1 {
@@ -2411,12 +2554,19 @@ fn render_timeseries_chart(
         .flatten()
         .map(|(_, y)| *y)
         .fold(f64::NEG_INFINITY, f64::max);
-    let y_min = if y_min_data >= 0.0 { 0.0 } else { y_min_data };
-    let mut y_max = y_max_data;
+    let y_min = panel
+        .styling
+        .min
+        .unwrap_or(if y_min_data >= 0.0 { 0.0 } else { y_min_data });
+    let mut y_max = panel.styling.max.unwrap_or_else(|| {
+        if !y_min.is_finite() || !y_max_data.is_finite() || y_max_data <= y_min {
+            y_min + 1.0
+        } else {
+            y_max_data + (y_max_data - y_min) * 0.1
+        }
+    });
     if !y_min.is_finite() || !y_max.is_finite() || y_max <= y_min {
         y_max = y_min + 1.0;
-    } else {
-        y_max += (y_max - y_min) * 0.1;
     }
     let time_label = |seconds: f64| -> String {
         chrono::DateTime::from_timestamp(seconds as i64, 0)
@@ -2438,7 +2588,7 @@ fn render_timeseries_chart(
         )),
         Line::from(format_unit_value(y_max, unit, panel.decimals)),
     ];
-    let datasets: Vec<Dataset> = series_points
+    let mut datasets: Vec<Dataset> = series_points
         .iter()
         .enumerate()
         .map(|(index, points)| {
@@ -2450,10 +2600,49 @@ fn render_timeseries_chart(
                     Marker::Dot
                 })
                 .graph_type(GraphType::Line)
-                .style(Style::default().fg(palette[index % palette.len()]))
+                .style(Style::default().fg(colors[index]))
                 .data(points.as_slice())
         })
         .collect();
+    let percentage = panel
+        .styling
+        .threshold_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("percentage"));
+    let low = panel.styling.min.unwrap_or(0.0);
+    let high = panel.styling.max.unwrap_or(100.0);
+    let mut threshold_points: Vec<[(f64, f64); 2]> = Vec::new();
+    let mut threshold_colors: Vec<Color> = Vec::new();
+    for step in &panel.thresholds {
+        let Some(raw) = step.value else {
+            continue;
+        };
+        let effective = if percentage {
+            low + (high - low) * raw / 100.0
+        } else {
+            raw
+        };
+        if !effective.is_finite() || effective < y_min || effective > y_max {
+            continue;
+        }
+        let color = step
+            .color
+            .as_deref()
+            .and_then(grafana_color)
+            .unwrap_or(theme.warning);
+        threshold_points.push([(x_min, effective), (x_max, effective)]);
+        threshold_colors.push(color);
+    }
+    for (index, points) in threshold_points.iter().enumerate() {
+        datasets.push(
+            Dataset::default()
+                .name("threshold")
+                .marker(Marker::Dot)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(threshold_colors[index]))
+                .data(points.as_slice()),
+        );
+    }
     let chart = Chart::new(datasets)
         .style(base_style(theme))
         .x_axis(

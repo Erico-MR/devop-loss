@@ -470,6 +470,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "ratatui",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

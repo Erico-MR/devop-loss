@@ -67,9 +67,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Build Linux binaries on Ubuntu 22.04 (glibc 2.35) so they also run on
+          # Debian 12 / Ubuntu 22.04 and newer, not only on the newest glibc.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
           - os: macos-15-intel
             target: x86_64-apple-darwin

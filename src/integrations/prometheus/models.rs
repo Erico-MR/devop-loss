@@ -72,6 +72,8 @@ pub struct PrometheusSample {
     pub labels: BTreeMap<String, String>,
     pub timestamp: DateTime<Utc>,
     pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<String>,
 }
 
 /// One range series with its `(timestamp, value)` points.
@@ -81,6 +83,8 @@ pub struct PrometheusSeries {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
     pub points: Vec<SeriesPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -265,6 +269,7 @@ pub fn parse_query_result(
                     labels: parse_metric_labels(&metric),
                     timestamp,
                     value,
+                    legend: None,
                 });
             }
         }
@@ -288,6 +293,7 @@ pub fn parse_query_result(
                     metric: metric_name(&metric),
                     labels: parse_metric_labels(&metric),
                     points,
+                    legend: None,
                 });
             }
         }
@@ -299,6 +305,7 @@ pub fn parse_query_result(
                     labels: BTreeMap::new(),
                     timestamp,
                     value,
+                    legend: None,
                 });
             }
         }

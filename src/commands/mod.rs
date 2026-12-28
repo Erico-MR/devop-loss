@@ -46,6 +46,7 @@ pub fn run(cli: Cli, rt: &Handle) -> Result<i32, AppError> {
         Some(Command::Dashboard {
             command: Some(command),
         }) => observability::run_dashboard(&cli, command, rt),
+        Some(Command::Connect(args)) => observability::connect_datasource(&cli, args),
         Some(Command::Datasource { command }) => observability::run_datasource(&cli, command),
         Some(Command::Exporter { command }) => observability::run_exporter(&cli, command),
         Some(Command::Query { .. }) => observability::run_query(&cli),

@@ -242,7 +242,14 @@ async function installBinary(options = {}) {
 
 async function main() {
   try {
-    await installBinary();
+    const result = await installBinary();
+    if (result.status === 'missing' || result.status === 'unsupported') {
+      log(
+        process.stderr,
+        'error: the devop-loss native binary was not installed. Fix the download problem above, or set DEVOP_LOSS_BINARY=/path/to/devop-loss, or skip with DEVOP_LOSS_SKIP_DOWNLOAD=1, then install again.'
+      );
+      process.exitCode = 1;
+    }
   } catch (error) {
     log(process.stderr, `error: ${error.message}`);
     process.exitCode = 1;

@@ -125,14 +125,48 @@ fn load_dashboard_file(
     options: &ImportOptions,
 ) -> Result<Dashboard, String> {
     let raw = fs::read_to_string(path).map_err(|err| format!("cannot read: {err}"))?;
-    // Native devop-loss dashboard files deserialize directly.
-    if let Ok(dashboard) = serde_json::from_str::<Dashboard>(&raw) {
+    // Native devop-loss dashboard files deserialize directly. Panels saved
+    // without a datasource are re-wired to the configured default so that
+    // JSON dashboards become usable as soon as a Prometheus is connected.
+    if let Ok(mut dashboard) = serde_json::from_str::<Dashboard>(&raw) {
+        resolve_native_datasources(&mut dashboard, registry, options);
         return Ok(dashboard);
     }
     // Otherwise treat the file as a raw Grafana export.
     import_grafana_text(&raw, registry, options)
         .map(|(dashboard, _report)| dashboard)
         .map_err(|err| err.to_string())
+}
+
+fn resolve_native_datasources(
+    dashboard: &mut Dashboard,
+    registry: &DatasourceRegistry,
+    options: &ImportOptions,
+) {
+    let fallback = options
+        .default_datasource
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && (registry.is_empty() || registry.get(name).is_some()))
+        .map(str::to_string)
+        .or_else(|| registry.default_datasource().map(|ds| ds.name.clone()));
+    let Some(fallback) = fallback else {
+        return;
+    };
+    for panel in &mut dashboard.panels {
+        if panel.datasource.is_none()
+            && panel.kind.needs_query()
+            && !panel.visible_targets().is_empty()
+        {
+            panel.datasource = Some(fallback.clone());
+            panel.requires_configuration = false;
+        }
+    }
+    for variable in &mut dashboard.variables {
+        if variable.datasource.is_none() {
+            variable.datasource = Some(fallback.clone());
+        }
+    }
 }
 
 #[cfg(test)]

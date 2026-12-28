@@ -25,7 +25,7 @@ devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, proc
   - Load average where supported (omitted on Windows, never faked)
   - Uptime, hostname, OS, kernel and architecture
   - Process table: PID, name, user, CPU %, memory, memory %, thread count where available, state, runtime
-- **Docker monitoring** through the Docker Engine API (read-only GET requests) over the default host socket `/var/run/docker.sock` (or `DOCKER_HOST`, a Windows named pipe, `tcp://` or `http://`): containers and states, health, restarts, CPU %, memory used/limit/%, network and block I/O totals, ports, mounts, networks and on-demand container logs. Missing daemon, inaccessible socket and permission errors are shown clearly. Enabled by default; disable with `collectors.docker.enabled=false`.
+- **Docker monitoring** through the Docker Engine API (read-only GET requests) over the default host socket `/var/run/docker.sock` (or `DOCKER_HOST`, a Windows named pipe, `tcp://` or `http://`): containers and states, health, restarts, CPU %, memory used/limit/%, network and block I/O totals, ports, mounts, networks and on-demand container logs. The Docker view (`5`) shows a live log pane on the right for the selected container (last 200 lines, refreshed every second): press `Tab` to focus it, `↑`/`↓`/`PageUp`/`PageDown`/`Home`/`End` to scroll, `Esc` to return to the table. Missing daemon, inaccessible socket and permission errors are shown clearly. Enabled by default; disable with `collectors.docker.enabled=false`.
 - **Prometheus and datasource integration**: register Prometheus-compatible datasources (`http`/`https`, custom ports and base paths, basic/bearer auth through environment variables, custom headers, timeouts, custom CA), run instant and range PromQL queries (`query`), and inspect server version and health. See [observability operations](docs/operations/observability.md).
 - **Exporter integration**: register standard exporters (node-exporter, cAdvisor, blackbox, PostgreSQL, MySQL, Redis, NGINX, HAProxy, Docker, Kubernetes, custom), parse `/metrics` exposition text, detect metric families and labels, and scrape directly. Exporters already scraped by a Prometheus datasource are marked and refused unless `--direct` is passed.
 - **Grafana dashboards in the terminal**: put Grafana JSON files in a dashboard folder (`dashboard.dir`, or `./dashboard`), run `devop-loss` once and the dashboard view opens automatically with Grafana-style panels: colored stat tiles, gauge bars, timeseries charts, tables. Import/export, datasource resolution, compatibility reports, panel commands and shell generation are also available. Unsupported elements are reported, never silently dropped.
@@ -93,7 +93,7 @@ npm install -g .
 devop-loss --version
 ```
 
-Useful variables: `DEVOP_LOSS_BINARY=/path/to/devop-loss` (skip download and run a specific binary), `DEVOP_LOSS_SKIP_DOWNLOAD=1` (skip the postinstall download), `DEVOP_LOSS_DOWNLOAD_BASE` (override the release download URL), `DEVOP_LOSS_HOME` (override the managed install home). No signing or attestation is added. The package has no runtime dependencies.
+Useful variables: `DEVOP_LOSS_BINARY=/path/to/devop-loss` (skip download and run a specific binary), `DEVOP_LOSS_SKIP_DOWNLOAD=1` (skip the postinstall download), `DEVOP_LOSS_DOWNLOAD_BASE` (override the release download URL), `DEVOP_LOSS_HOME` (override the managed install home). If the postinstall cannot install the native binary (unsupported platform or failed download/checksum), it prints the reason and exits with code 1 so the failed install is visible; set `DEVOP_LOSS_SKIP_DOWNLOAD=1` or `DEVOP_LOSS_BINARY` to opt out. No signing or attestation is added. The package has no runtime dependencies.
 
 Run `npm run test:npm` to execute the installer/launcher tests.
 
@@ -138,11 +138,11 @@ devop-loss docker --logs web --tail 100
 | Key | Action |
 | --- | --- |
 | `1` / `2` / `4` / `5` / `0` | Overview / System / Processes / Docker / Settings |
-| `Tab` / `Shift+Tab` | Move focus between panels |
-| `↑` `↓` / `j` `k` | Move selection or scroll the focused panel |
+| `Tab` / `Shift+Tab` | Move focus between panels (Docker view: container table / live logs pane) |
+| `↑` `↓` / `j` `k` | Move selection or scroll the focused panel (Docker logs pane: scroll lines) |
 | `c` / `m` / `s` | Sort processes by CPU / memory / cycle sort field (CPU → memory → PID) |
 | `/` | Filter processes by name, user or PID (`Enter` apply, `Esc` cancel) |
-| `Enter` | Open process details (Processes view) or container details + logs (Docker view) |
+| `Enter` | Open process details (Processes view) or container details + on-demand logs (Docker view) |
 | `r` | Reload container logs in the container detail overlay |
 | `p` | Pause / resume live updates |
 | `r` | Refresh now |
@@ -174,10 +174,11 @@ Global options:
 | `config show` | Effective configuration with secrets redacted | no | yes |
 | `doctor` | Check config, TTY, collector and platform support | no | yes |
 | `version` | Print version | no | yes |
-| `datasource list/add/remove/inspect/test/set-default` | Manage Prometheus-compatible datasources | no | most commands |
+| `datasource list/add/remove/inspect/test/set-default` | Manage Prometheus-compatible datasources (`list` shows live `connected` state) | no | most commands |
+| `connect --url URL [--name NAME] [--default]` | Test a Prometheus datasource live, register it as default and unlock dashboards; alias `datasource connect` | no | yes |
 | `exporter list/add/remove/inspect/test/scrape [--direct]` | Manage and scrape Prometheus exporters | no | most commands |
 | `query --datasource NAME --expr PROMQL [--start --end --step]` | Run instant or range PromQL queries | no | yes |
-| `dashboard list/import/export/show/inspect/generate-cli/panel/open` | Manage, render, export and open imported dashboards | `open` only | most commands |
+| `dashboard list/import/export/show/inspect/generate-cli/panel/open` | Manage, render, export and open dashboards (query commands require a live-connected datasource) | `open` only | most commands |
 | `logs [--follow]` | Not available in this build — exits with code 3 | no | no |
 | `alerts` | Not available in this build — exits with code 3 | no | no |
 
@@ -229,6 +230,9 @@ docker.container.restarts, pids{name,image,state}
 ## Prometheus, exporters and Grafana dashboards
 
 ```bash
+# One command: test Prometheus live, save it as default and unlock dashboards
+devop-loss connect --url http://127.0.0.1:9090 --name prometheus-prod
+
 # Register and test a Prometheus server (secret comes from an environment variable)
 export PROMETHEUS_TOKEN=your-secret-token
 devop-loss datasource add --name prometheus-prod --url https://prometheus.example.com \
@@ -262,6 +266,8 @@ devop-loss dashboard generate-cli node-exporter-full --output-file ./node-export
 devop-loss dashboard export node-exporter-full --format grafana --output-file ./node-exporter.json
 ```
 
+Dashboard access requires a connected datasource. `devop-loss connect` runs a live health check **before** saving anything: on failure it exits with code 1 and leaves the configuration untouched. On success it saves the datasource as default, resolves dashboard references to it and writes `connections.json` next to the config file. Every `dashboard show`/`panel` re-checks the required datasources live, and the TUI checks them every 15 s: if a datasource is unreachable (or no datasource is configured), the dashboard CLI commands fail with an explanatory error and the Dashboard view shows a locked screen with the `connect` command instead of stale data. `connections.json` is informational (used by `datasource list` and the TUI); it never grants access on its own.
+
 Dashboard folder configuration (loaded by `devop-loss` with no command):
 
 ```yaml
@@ -283,8 +289,8 @@ Notes:
 - `--output-file` is used by `dashboard export` and `dashboard generate-cli` because the global `--output table|json` option selects the output format.
 - `datasource add` and `exporter add` work non-interactively with flags or interactively when the required values are omitted. Secrets use `--token-env`, `--password-env` or `--username-env`; values are redacted from logs, errors, JSON output and generated scripts.
 - Datasources and exporters can also be configured in `config.yaml` (see `examples/config.yaml`). TLS verification is enabled by default; custom CA certificates are configured explicitly.
-- The TUI dashboard view (`6`) renders panels from the Grafana JSON grid: colored stat tiles (thresholds), gauge/bargauge bars, timeseries charts with axes and legend, and text fallbacks for other panel types. Keys: `←→↑↓` or `hjkl` to move between panels, `Enter` for panel details, `t` to change the time range, `v` to change dashboard variables, `d` to switch datasource, `[`/`]` to switch dashboards and `r` to refresh. Query errors and loading states are shown per panel.
-- Grafana support is a documented subset, not full Grafana compatibility: `stat`, `gauge`, `timeseries`, `barchart`, `table` and `text` panels are supported; `bargauge`, legacy `graph`, `histogram`, `heatmap`, `logs` and `status-history` are partial; `piechart`, `radialbar`, `nodeGraph`, `sankey`, `geomap` and `canvas` are reported as unsupported and shown as value lists. `dashboard inspect` prints the full matrix. See [docs/operations/observability.md](docs/operations/observability.md).
+- The TUI dashboard view (`6`) renders panels from the Grafana JSON grid: stat tiles (thresholds, value mappings, text mode), gauge/bargauge bars, timeseries charts with axes, series legend and threshold lines, pie charts, histograms, tables and text panels. Keys: `←→↑↓` or `hjkl` to move between panels, `Enter` for panel details, `t` to change the time range, `v` to change dashboard variables, `d` to switch datasource, `[`/`]` to switch dashboards and `r` to refresh. Query errors and loading states are shown per panel; the view stays locked until the required datasource is connected.
+- Grafana JSON translation reads PromQL targets (instant/range, per-target datasource, interval/step, legendFormat, hidden targets) and panel settings: units, decimals, min/max, thresholds (absolute/percentage), value mappings and ranges/regex, field overrides (`byName`/`byRegexp`) for unit, decimals, min/max, color, mappings, thresholds and display name, legend/display/text options, reduce options, repeat, dashboard variables (`$__interval`, `$__rate_interval`, `$__interval_ms`, `$__range*`, `$__from`/`$__to`, `${var:format}` and `[[var]]`, plus `label_values`/`query_result` query variables fetched when no default exists), and real transformations (`renameByRegex`, `renameByPrefix`, `organize`, `filterByValue`, `sortBy`, `filterFieldsByName`, `reduce`, `seriesToRows`, `limit`). `merge` and `labelsToFields` are accepted as documented no-ops. Support is a documented subset, not full Grafana compatibility: `stat`, `gauge`, `timeseries`, `barchart`, `table`, `text`, `piechart` and `histogram` are supported; `bargauge`, legacy `graph`, `radialbar`, `trend`, `candlestick`, `xychart`, `heatmap`, `logs`, `state-timeline` and `status-history` are partial; `nodeGraph`, `sankey`, `geomap` and `canvas` are reported as unsupported and shown as value lists. `dashboard inspect` prints the full matrix. See [docs/operations/observability.md](docs/operations/observability.md).
 
 ## Configuration
 

@@ -15,17 +15,38 @@ pub struct PanelMapping {
 pub const COMPATIBILITY_MATRIX: &[(&str, &str, &str)] = &[
     ("stat", "stat", "supported"),
     ("gauge", "gauge", "supported"),
-    ("bargauge", "gauge", "partial: rendered as a gauge"),
+    (
+        "bargauge",
+        "gauge",
+        "partial: rendered as horizontal gauge bars",
+    ),
+    (
+        "radialbar",
+        "gauge",
+        "partial: rendered as horizontal gauge bars",
+    ),
     ("timeseries", "time_series", "supported"),
     (
         "graph",
         "time_series",
         "partial: legacy graph mapped to time series",
     ),
+    (
+        "trend",
+        "time_series",
+        "partial: trend mapped to time series",
+    ),
+    (
+        "candlestick",
+        "time_series",
+        "partial: rendered as time series lines",
+    ),
     ("barchart", "bar_chart", "supported"),
+    ("xychart", "bar_chart", "partial: rendered as bar chart"),
+    ("piechart", "pie_chart", "supported"),
     (
         "histogram",
-        "bar_chart",
+        "histogram",
         "partial: buckets rendered as bars",
     ),
     ("table", "table", "supported"),
@@ -43,34 +64,24 @@ pub const COMPATIBILITY_MATRIX: &[(&str, &str, &str)] = &[
         "partial: rendered as state timeline",
     ),
     (
-        "piechart",
-        "unsupported",
-        "unsupported: values shown as a list",
-    ),
-    (
-        "radialbar",
-        "unsupported",
-        "unsupported: values shown as a list",
-    ),
-    (
         "nodeGraph",
         "unsupported",
-        "unsupported: no terminal equivalent",
+        "unsupported: values are listed instead",
     ),
     (
         "sankey",
         "unsupported",
-        "unsupported: no terminal equivalent",
+        "unsupported: values are listed instead",
     ),
     (
         "geomap",
         "unsupported",
-        "unsupported: no terminal equivalent",
+        "unsupported: values are listed instead",
     ),
     (
         "canvas",
         "unsupported",
-        "unsupported: no terminal equivalent",
+        "unsupported: values are listed instead",
     ),
 ];
 
@@ -84,7 +95,12 @@ pub fn map_panel_type(raw: &str) -> PanelMapping {
             "bargauge" => (
                 PanelKind::Gauge,
                 CompatibilityLevel::Partial,
-                Some("bargauge is rendered as a gauge".to_string()),
+                Some("bargauge is rendered as horizontal gauge bars".to_string()),
+            ),
+            "radialbar" => (
+                PanelKind::Gauge,
+                CompatibilityLevel::Partial,
+                Some("radialbar is rendered as horizontal gauge bars".to_string()),
             ),
             "timeseries" => (PanelKind::TimeSeries, CompatibilityLevel::Supported, None),
             "graph" => (
@@ -92,9 +108,25 @@ pub fn map_panel_type(raw: &str) -> PanelMapping {
                 CompatibilityLevel::Partial,
                 Some("legacy graph is mapped to time series".to_string()),
             ),
+            "trend" => (
+                PanelKind::TimeSeries,
+                CompatibilityLevel::Partial,
+                Some("trend is mapped to time series".to_string()),
+            ),
+            "candlestick" => (
+                PanelKind::TimeSeries,
+                CompatibilityLevel::Partial,
+                Some("candlestick is rendered as time series lines".to_string()),
+            ),
             "barchart" => (PanelKind::BarChart, CompatibilityLevel::Supported, None),
-            "histogram" => (
+            "xychart" => (
                 PanelKind::BarChart,
+                CompatibilityLevel::Partial,
+                Some("xychart is rendered as a bar chart".to_string()),
+            ),
+            "piechart" => (PanelKind::PieChart, CompatibilityLevel::Supported, None),
+            "histogram" => (
+                PanelKind::Histogram,
                 CompatibilityLevel::Partial,
                 Some("histogram buckets are rendered as bars".to_string()),
             ),
@@ -174,7 +206,14 @@ mod tests {
 
         assert_eq!(map_panel_type("stat").kind, PanelKind::Stat);
         assert_eq!(map_panel_type("gauge").kind, PanelKind::Gauge);
+        assert_eq!(map_panel_type("radialbar").kind, PanelKind::Gauge);
         assert_eq!(map_panel_type("barchart").kind, PanelKind::BarChart);
+        assert_eq!(map_panel_type("piechart").kind, PanelKind::PieChart);
+        assert_eq!(
+            map_panel_type("piechart").level,
+            CompatibilityLevel::Supported
+        );
+        assert_eq!(map_panel_type("histogram").kind, PanelKind::Histogram);
         assert_eq!(map_panel_type("table").kind, PanelKind::Table);
         assert_eq!(map_panel_type("heatmap").kind, PanelKind::Heatmap);
         assert_eq!(map_panel_type("logs").kind, PanelKind::Logs);
@@ -187,10 +226,10 @@ mod tests {
 
     #[test]
     fn reports_unsupported_visualizations_without_discarding_them() {
-        let pie = map_panel_type_detailed("piechart");
-        assert_eq!(pie.kind, PanelKind::Unsupported);
-        assert_eq!(pie.level, CompatibilityLevel::Unsupported);
-        assert!(pie.notes[0].contains("piechart"));
+        let node = map_panel_type_detailed("nodeGraph");
+        assert_eq!(node.kind, PanelKind::Unsupported);
+        assert_eq!(node.level, CompatibilityLevel::Unsupported);
+        assert!(node.notes[0].contains("nodeGraph"));
 
         let unknown = map_panel_type_detailed("custom-chart");
         assert_eq!(unknown.level, CompatibilityLevel::Unsupported);

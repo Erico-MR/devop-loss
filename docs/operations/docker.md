@@ -122,8 +122,14 @@ docker run --rm --group-add "${DOCKER_GID:-0}" \
   devop-loss:dev docker --logs <container>
 ```
 
-In the TUI, press `5` for the Docker view, `Enter` for container details and
-recent logs, `/` to filter and `r` in the detail overlay to reload logs.
+In the TUI, press `5` for the Docker view: the container table is on the left
+and a live log pane for the selected container is on the right (last 200 lines,
+refreshed every second, `stdout` plain and `stderr` prefixed with `! `). Press
+`Tab` to focus the log pane, `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End` to
+scroll, `Esc` to return to the table. `Enter` opens container details and
+on-demand logs, `/` filters containers and `r` in the detail overlay reloads
+logs. Container inspect and stats run in a bounded parallel pool, so a host
+with many containers stays fast.
 
 **Test Prometheus stack with compose:** `docker-compose.yml` also starts
 `prometheus` (`http://127.0.0.1:9090`), `node-exporter` (`http://127.0.0.1:9100/metrics`)

@@ -40,6 +40,8 @@ Secrets should be referenced through environment variables (`token_env`,
 Commands:
 
 ```bash
+# Recommended: connect a Prometheus in one step (live-tested before saving)
+devop-loss connect --url http://127.0.0.1:9090 --name prometheus-prod
 devop-loss datasource list [--output json]
 devop-loss datasource add --name prod --url https://prometheus.example.com \
   --auth-type bearer --token-env PROMETHEUS_TOKEN
@@ -51,6 +53,34 @@ devop-loss datasource remove prod
 
 Without flags, `datasource add` prompts for missing values in an interactive
 terminal.
+
+### Connect a datasource and unlock dashboards
+
+`devop-loss connect --url URL [--name NAME] [--default]` (alias
+`devop-loss datasource connect`) wires devop-loss to a Prometheus server:
+
+1. It runs a live health check against the URL first (`/api/v1/status/buildinfo`).
+   If the server is unreachable or rejects the request, the command exits with
+   code 1 and the configuration is **not** modified.
+2. On success it adds or updates the datasource, marks it as default, sets
+   `dashboard.datasource`, rewrites broken Grafana mappings to this datasource,
+   and records the successful check in `connections.json` next to the config
+   file (`~/.config/devop-loss/connections.json` by default).
+3. It reports whether dashboards are unlocked (`dashboards_unlocked: true` in
+   `--output json`).
+
+Dashboards only run against a verified connection:
+
+- `dashboard show` and `dashboard panel` re-test the required datasources live
+  at each invocation. If a datasource is unreachable, missing, or no datasource
+  is configured, the command fails with a clear error instead of returning
+  stale data.
+- The TUI dashboard view checks connectivity at startup and every 15 s. While a
+  required datasource is not connected, it shows a locked screen with the
+  `devop-loss connect --url ...` command instead of panel results.
+- `connections.json` is informational (shown by `datasource list` as
+  `connected` and used by the TUI); it never grants access by itself.
+- `datasource test NAME` updates the stored state on success or failure.
 
 ## Prometheus HTTP API client
 
@@ -180,18 +210,49 @@ All `dashboard` subcommands (`list`, `show`, `inspect`, `panel`, `open`,
 | --- | --- | --- |
 | stat | stat | supported |
 | gauge | gauge | supported |
-| bargauge | gauge | partial |
+| bargauge | gauge | partial (single bar) |
 | timeseries | time_series | supported |
-| graph | time_series | partial |
+| trend, candlestick | time_series | partial |
+| graph (legacy) | time_series | partial |
 | barchart | bar_chart | supported |
-| histogram | bar_chart | partial |
+| histogram | histogram | supported (aggregated buckets) |
+| xychart | bar_chart | partial |
+| piechart | pie_chart | supported |
+| radialbar | gauge | partial |
 | table | table | supported |
 | heatmap | heatmap | partial |
 | logs | logs | partial |
 | text | text | supported |
 | state-timeline | state_timeline | supported |
 | status-history | state_timeline | partial |
-| piechart, radialbar, nodeGraph, sankey, geomap, canvas | value list | unsupported (reported, never silently dropped) |
+| nodeGraph, sankey, geomap, canvas | value list | unsupported (reported, never silently dropped) |
+
+Panel parameters read from Grafana JSON:
+
+- PromQL targets: multiple targets per panel, per-target datasource, instant or
+  range queries, explicit `range`, `interval`/`step`, `legendFormat` (Go-style
+  `{{label}}` templates), hidden targets, dashboard variables in expressions.
+- Variables: defaults/current, options, custom lists, `$__interval`,
+  `$__rate_interval`, `$__interval_ms`, `$__range`, `$__range_s`, `$__range_ms`,
+  `$__from`, `$__to`, formats `${var:pipe|csv|regex|json|percentencode|singlequote|doublequote|raw}`
+  and legacy `[[var]]`. Query variables (`label_values(label)`,
+  `label_values(metric, label)`, `query_result(promql)`) are fetched from the
+  datasource when the dashboard has no saved current value or options.
+- Display: units (bytes, bits, percent, time, throughput, temperature, energy,
+  length, mass, currency, data rates, custom prefixes and suffixes), decimals,
+  min/max, thresholds (absolute and percentage) with colors, value mappings
+  (value, range, regex), field overrides (`byName`, `byRegexp`) for display name,
+  unit, decimals, min/max, color, thresholds and mappings, legend visibility and
+  placement, text mode, reduce options calculations, orientation and line
+  settings.
+- Transformations: `renameByRegex`, `renameByPrefix`, `organize`,
+  `filterByValue`, `sortBy`, `filterFieldsByName`, `reduce`, `seriesToRows` and
+  `limit`. `merge` and `labelsToFields` are accepted as documented no-ops;
+  other transformation ids are listed in `dashboard inspect`.
+
+Remaining gaps: annotations, alert rules, library panels, plugin panels,
+SQL/other datasource types, variable multi-value UI and nested row repeats are
+not implemented.
 
 `devop-loss dashboard inspect NAME` prints the current matrix and the report for
 that dashboard.
@@ -225,14 +286,17 @@ devop-loss dashboard export node-exporter-full --format grafana --output-file ./
 ## Interactive TUI dashboard
 
 The dashboard view renders panels in the terminal from the Grafana JSON and the
-resolved datasource, using the `gridPos` layout:
+resolved datasource, using the `gridPos` layout. It is locked (showing the
+`connect` command) until the datasource required by the dashboard is connected:
 
 - `stat` panels are colored tiles: big value centered on the threshold color
-  (green / orange / red / blue) with the label below;
+  (green / orange / red / blue) with value mappings, reduce calculation and text
+  mode;
 - `gauge` and `bargauge` panels draw horizontal bars with threshold colors and
   values;
-- `timeseries` panels draw line charts with axes, series legend and current
-  values;
+- `timeseries` panels draw line charts with axes, series legend, fixed series
+  colors and threshold lines;
+- `piechart` and `histogram` panels draw reduced value bars;
 - `table`, `text`, `logs`, `heatmap` and unsupported panels fall back to text.
 
 Open a dashboard in the terminal:
@@ -295,6 +359,8 @@ Wait until `prometheus` is healthy (about 5 s). Then run commands inside the
 docker compose exec devop-loss devop-loss config validate
 docker compose exec devop-loss devop-loss datasource list
 docker compose exec devop-loss devop-loss datasource test prometheus
+# Or wire it in one step (live-tested, sets default, unlocks dashboards)
+docker compose exec devop-loss devop-loss connect --url http://prometheus:9090 --name prometheus
 
 # 2. Run PromQL queries (wait ~10 s after start so Prometheus has samples)
 docker compose exec devop-loss devop-loss query --expr 'up'

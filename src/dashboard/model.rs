@@ -38,6 +38,8 @@ pub enum PanelKind {
     Gauge,
     TimeSeries,
     BarChart,
+    PieChart,
+    Histogram,
     Table,
     Heatmap,
     Logs,
@@ -52,9 +54,11 @@ impl PanelKind {
     pub fn from_grafana(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "stat" => Some(PanelKind::Stat),
-            "gauge" | "bargauge" => Some(PanelKind::Gauge),
-            "timeseries" | "graph" => Some(PanelKind::TimeSeries),
-            "barchart" | "histogram" => Some(PanelKind::BarChart),
+            "gauge" | "bargauge" | "radialbar" => Some(PanelKind::Gauge),
+            "timeseries" | "graph" | "trend" | "candlestick" => Some(PanelKind::TimeSeries),
+            "barchart" | "xychart" => Some(PanelKind::BarChart),
+            "piechart" => Some(PanelKind::PieChart),
+            "histogram" => Some(PanelKind::Histogram),
             "table" => Some(PanelKind::Table),
             "heatmap" => Some(PanelKind::Heatmap),
             "logs" => Some(PanelKind::Logs),
@@ -72,6 +76,8 @@ impl PanelKind {
             PanelKind::Gauge => "gauge",
             PanelKind::TimeSeries => "timeseries",
             PanelKind::BarChart => "barchart",
+            PanelKind::PieChart => "piechart",
+            PanelKind::Histogram => "histogram",
             PanelKind::Table => "table",
             PanelKind::Heatmap => "heatmap",
             PanelKind::Logs => "logs",
@@ -87,6 +93,8 @@ impl PanelKind {
             PanelKind::Gauge => "gauge",
             PanelKind::TimeSeries => "time_series",
             PanelKind::BarChart => "bar_chart",
+            PanelKind::PieChart => "pie_chart",
+            PanelKind::Histogram => "histogram",
             PanelKind::Table => "table",
             PanelKind::Heatmap => "heatmap",
             PanelKind::Logs => "logs",
@@ -103,7 +111,12 @@ impl PanelKind {
     pub fn prefers_range(self) -> bool {
         matches!(
             self,
-            PanelKind::TimeSeries | PanelKind::BarChart | PanelKind::Heatmap
+            PanelKind::TimeSeries
+                | PanelKind::BarChart
+                | PanelKind::Heatmap
+                | PanelKind::Histogram
+                | PanelKind::StateTimeline
+                | PanelKind::Logs
         )
     }
 }
@@ -143,19 +156,105 @@ pub struct Threshold {
     pub value: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Structured value mapping (Grafana `fieldConfig.defaults.mappings`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ValueMappingSpec {
+    #[serde(rename = "type")]
+    pub mapping_type: String,
+    pub options: Value,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// Structured field override (Grafana `fieldConfig.overrides`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct FieldOverride {
+    pub matcher_id: String,
+    pub matcher_options: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub thresholds: Vec<Threshold>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold_mode: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mappings: Vec<ValueMappingSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_color: Option<String>,
+}
+
+/// Structured transformation (Grafana `transformations`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TransformationSpec {
+    pub id: String,
+    pub options: Value,
+}
+
+/// Visual parameters extracted from Grafana `fieldConfig` and `options`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PanelStyling {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_calc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub value_mapping_specs: Vec<ValueMappingSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub field_overrides: Vec<FieldOverride>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transformation_specs: Vec<TransformationSpec>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PanelTarget {
-    #[serde(default)]
     pub ref_id: String,
     pub expr: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend: Option<String>,
-    #[serde(default)]
     pub instant: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    #[serde(default)]
     pub hidden: bool,
+    /// Resolved devop-loss datasource for this target (mixed targets allowed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub datasource: Option<String>,
+    /// Explicit range flag from Grafana (`range: true/false`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<bool>,
+    /// Query step/interval override (`interval: "1m"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +292,8 @@ pub struct DashboardPanel {
     pub text: Option<String>,
     #[serde(default)]
     pub requires_configuration: bool,
+    #[serde(flatten)]
+    pub styling: PanelStyling,
 }
 
 impl DashboardPanel {
@@ -390,7 +491,17 @@ impl CompatibilityReport {
 pub fn is_supported_transformation(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
-        "merge" | "labelstofields" | "organize" | "sortby" | "filterbyvalue"
+        "merge"
+            | "labelstofields"
+            | "organize"
+            | "sortby"
+            | "filterbyvalue"
+            | "renamebyregex"
+            | "renamebyprefix"
+            | "filterfieldsbyname"
+            | "reduce"
+            | "seriestorows"
+            | "limit"
     )
 }
 
@@ -818,6 +929,9 @@ mod tests {
                         instant: false,
                         unit: None,
                         hidden: false,
+                        datasource: None,
+                        range: None,
+                        step: None,
                     }],
                     thresholds: vec![Threshold { color: Some("red".into()), value: Some(80.0) }],
                     legends: vec![],
@@ -827,6 +941,7 @@ mod tests {
                     repeat: None,
                     text: None,
                     requires_configuration: false,
+                    styling: PanelStyling::default(),
                 },
                 DashboardPanel {
                     id: "cpu-usage".into(),
@@ -850,6 +965,9 @@ mod tests {
                         instant: false,
                         unit: None,
                         hidden: false,
+                        datasource: None,
+                        range: None,
+                        step: None,
                     }],
                     thresholds: vec![],
                     legends: vec!["{{cpu}}".into()],
@@ -859,6 +977,7 @@ mod tests {
                     repeat: None,
                     text: None,
                     requires_configuration: false,
+                    styling: PanelStyling::default(),
                 },
             ],
             datasource_mappings: BTreeMap::new(),
@@ -926,7 +1045,7 @@ mod tests {
             kind: PanelKind::Unsupported,
             compatibility: PanelCompatibility {
                 level: CompatibilityLevel::Unsupported,
-                grafana_type: "piechart".into(),
+                grafana_type: "nodeGraph".into(),
                 notes: vec![],
             },
             grid: GridPos::default(),
@@ -938,11 +1057,12 @@ mod tests {
             thresholds: vec![],
             legends: vec![],
             value_mappings: vec![],
-            transformations: vec!["reduce".into()],
+            transformations: vec!["groupBy".into()],
             unsupported: vec![],
             repeat: None,
             text: None,
             requires_configuration: true,
+            styling: PanelStyling::default(),
         });
         dashboard.panels[0].targets.push(PanelTarget {
             ref_id: "B".into(),
@@ -951,13 +1071,16 @@ mod tests {
             instant: false,
             unit: None,
             hidden: false,
+            datasource: None,
+            range: None,
+            step: None,
         });
         let report = dashboard.compatibility();
         assert_eq!(report.total_panels, 3);
         assert_eq!(report.imported.len(), 2);
         assert_eq!(report.unsupported.len(), 1);
-        assert_eq!(report.unsupported_visualizations, vec!["piechart"]);
-        assert_eq!(report.unsupported_transformations, vec!["reduce"]);
+        assert_eq!(report.unsupported_visualizations, vec!["nodeGraph"]);
+        assert_eq!(report.unsupported_transformations, vec!["groupBy"]);
         assert_eq!(report.missing_datasources, vec!["missing-ds"]);
         assert_eq!(report.invalid_queries.len(), 1);
         assert!(report.has_issues());

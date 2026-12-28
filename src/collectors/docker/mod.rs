@@ -8,7 +8,7 @@
 pub mod client;
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::env;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -507,35 +507,34 @@ fn compare_containers(a: &DockerContainer, b: &DockerContainer) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-fn fetch_stats(
+/// Upper bound on concurrent Docker API requests. Inspect and one-shot stats
+/// requests for every container run in parallel: on a host with many
+/// containers this turns a multi-second sequential scan into roughly one
+/// stats sampling window (~1s), keeping the Docker daemon load short.
+const MAX_FETCH_WORKERS: usize = 32;
+
+fn fetch_container(
     endpoint: &DockerEndpoint,
-    running: &[String],
+    summary: &ApiContainerSummary,
     timeout: Duration,
-) -> HashMap<String, ApiStats> {
-    let results: Mutex<HashMap<String, ApiStats>> = Mutex::new(HashMap::new());
-    if running.is_empty() {
-        return HashMap::new();
-    }
-    let worker_count = running.len().clamp(1, 8);
-    let chunk_size = running.len().div_ceil(worker_count).max(1);
-    std::thread::scope(|scope| {
-        for chunk in running.chunks(chunk_size) {
-            let results = &results;
-            scope.spawn(move || {
-                for id in chunk {
-                    let path =
-                        format!("/containers/{}/stats?stream=false", encode_path_segment(id));
-                    if let Ok(response) = get(endpoint, &path, timeout)
-                        && let Ok(stats) = response.json::<ApiStats>(&path)
-                        && let Ok(mut guard) = results.lock()
-                    {
-                        guard.insert(id.clone(), stats);
-                    }
-                }
-            });
-        }
-    });
-    results.into_inner().unwrap_or_default()
+) -> DockerContainer {
+    let inspect_path = format!("/containers/{}/json", encode_path_segment(&summary.id));
+    let inspect = get(endpoint, &inspect_path, timeout)
+        .ok()
+        .and_then(|response| response.json::<ApiInspect>(&inspect_path).ok())
+        .unwrap_or_default();
+    let stats = if summary.state == "running" {
+        let path = format!(
+            "/containers/{}/stats?stream=false",
+            encode_path_segment(&summary.id)
+        );
+        get(endpoint, &path, timeout)
+            .ok()
+            .and_then(|response| response.json::<ApiStats>(&path).ok())
+    } else {
+        None
+    };
+    build_container(summary, &inspect, stats.as_ref())
 }
 
 fn fetch_snapshot(
@@ -546,23 +545,35 @@ fn fetch_snapshot(
 ) -> Result<DockerSnapshot, ClientError> {
     let list_response = get(endpoint, "/containers/json?all=1", timeout)?;
     let summaries: Vec<ApiContainerSummary> = list_response.json("/containers/json?all=1")?;
-    let running: Vec<String> = summaries
-        .iter()
-        .filter(|summary| summary.state == "running")
-        .map(|summary| summary.id.clone())
-        .collect();
-    let stats_map = fetch_stats(endpoint, &running, timeout);
-
-    let mut containers = Vec::with_capacity(summaries.len());
-    for summary in &summaries {
-        let inspect_path = format!("/containers/{}/json", encode_path_segment(&summary.id));
-        let inspect = get(endpoint, &inspect_path, timeout)
-            .ok()
-            .and_then(|response| response.json::<ApiInspect>(&inspect_path).ok())
-            .unwrap_or_default();
-        let stats = stats_map.get(&summary.id);
-        containers.push(build_container(summary, &inspect, stats));
+    let collected: Mutex<Vec<(usize, DockerContainer)>> =
+        Mutex::new(Vec::with_capacity(summaries.len()));
+    if !summaries.is_empty() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let worker_count = summaries.len().clamp(1, MAX_FETCH_WORKERS);
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let collected = &collected;
+                let next = &next;
+                let summaries = &summaries;
+                scope.spawn(move || {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= summaries.len() {
+                            break;
+                        }
+                        let container = fetch_container(endpoint, &summaries[index], timeout);
+                        if let Ok(mut guard) = collected.lock() {
+                            guard.push((index, container));
+                        }
+                    }
+                });
+            }
+        });
     }
+    let mut items = collected.into_inner().unwrap_or_default();
+    items.sort_by_key(|(index, _)| *index);
+    let mut containers: Vec<DockerContainer> =
+        items.into_iter().map(|(_, container)| container).collect();
     containers.sort_by(compare_containers);
     let summary = summarize(&containers);
     Ok(DockerSnapshot {
