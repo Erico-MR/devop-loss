@@ -7,7 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const {
   installBinary,
   parseChecksums,
@@ -48,6 +48,17 @@ function makeTarGz(entries) {
   }
   blocks.push(Buffer.alloc(1024, 0));
   return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+function runNode(script, env, cwd) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [script], { cwd, env });
+    let stderr = '';
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('close', (status) => resolve({ status, stderr }));
+  });
 }
 
 function sink() {
@@ -223,20 +234,15 @@ test('postinstall exits non-zero when the binary could not be installed', async 
     const env = { ...process.env, DEVOP_LOSS_HOME: temp, DEVOP_LOSS_DOWNLOAD_BASE: base };
     delete env.DEVOP_LOSS_SKIP_DOWNLOAD;
     delete env.DEVOP_LOSS_BINARY;
-    const failed = spawnSync(process.execPath, [path.join(npmDir, 'install.js')], {
-      cwd: temp,
-      env,
-      encoding: 'utf8',
-    });
+    delete env.DEVOP_LOSS_LOCAL_BINARY;
+    delete env.INIT_CWD;
+    const installer = path.join(npmDir, 'install.js');
+    const failed = await runNode(installer, env, temp);
     assert.equal(failed.status, 1, failed.stderr);
     assert.match(failed.stderr, /native binary was not installed/);
     assert.match(failed.stderr, /could not download/);
 
-    const skipped = spawnSync(process.execPath, [path.join(npmDir, 'install.js')], {
-      cwd: temp,
-      env: { ...env, DEVOP_LOSS_SKIP_DOWNLOAD: '1' },
-      encoding: 'utf8',
-    });
+    const skipped = await runNode(installer, { ...env, DEVOP_LOSS_SKIP_DOWNLOAD: '1' }, temp);
     assert.equal(skipped.status, 0, skipped.stderr);
   } finally {
     server.close();
