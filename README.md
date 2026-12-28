@@ -107,7 +107,7 @@ docker compose up -d
 docker build -t devop-loss:dev .
 ```
 
-`docker-compose.yml` uses the published image `ercdockercr/devop-loss:0.1.0`, mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. For host monitoring limits and manual `docker run` options, read [docs/operations/docker.md](docs/operations/docker.md).
+`docker-compose.yml` uses the published image `ercdockercr/devop-loss:0.1.1`, mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. For host monitoring limits and manual `docker run` options, read [docs/operations/docker.md](docs/operations/docker.md).
 
 ## Quick start
 
@@ -408,7 +408,7 @@ services:
     image: prom/node-exporter:v1.8.2
     ports: ["9100:9100"]
   devop-loss:
-    image: ercdockercr/devop-loss:0.1.0
+    image: ercdockercr/devop-loss:0.1.1
     stdin_open: true
     tty: true
     depends_on: [prometheus, node-exporter]

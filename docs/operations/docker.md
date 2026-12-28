@@ -167,4 +167,4 @@ The Dockerfile is architecture-neutral and builds for both `linux/amd64` and
 docker buildx build --platform linux/amd64,linux/arm64 -t devop-loss:dev .
 ```
 
-Published images are available on Docker Hub as `ercdockercr/devop-loss`, with tags `latest` and the release version (for example `0.1.0`), built and pushed for `linux/amd64` by the release workflow.
+Published images are available on Docker Hub as `ercdockercr/devop-loss`, with tags `latest` and the release version (for example `0.1.1`), built and pushed for `linux/amd64` by the release workflow.

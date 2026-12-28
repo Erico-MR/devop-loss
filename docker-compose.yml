@@ -20,7 +20,7 @@ services:
       - "9100:9100"
 
   devop-loss:
-    image: ercdockercr/devop-loss:0.1.0
+    image: ercdockercr/devop-loss:0.1.1
     stdin_open: true
     tty: true
     depends_on:

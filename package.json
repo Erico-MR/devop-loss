@@ -1,6 +1,6 @@
 {
   "name": "devop-loss",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Terminal-first observability and monitoring platform (thin npm installer/launcher for the native Rust binary)",
   "license": "MIT",
   "bin": {

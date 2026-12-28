@@ -1,6 +1,6 @@
 [package]
 name = "devop-loss"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Terminal-first observability and monitoring platform"
 license = "MIT"
