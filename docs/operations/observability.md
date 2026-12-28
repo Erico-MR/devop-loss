@@ -339,7 +339,12 @@ The repository `docker-compose.yml` starts a complete test stack:
   - dashboard folder `/home/devop-loss/dashboards` (`dashboard.dir`), with
     `dashboard.datasource: prometheus` and `auto_open: true`.
   The folder `examples/dashboards/` is mounted there (sample file
-  `node-exporter.json`, dashboard name `node-exporter-terminal`).
+  `node-exporter.json`, dashboard name `node-exporter-terminal`). The sample
+  dashboard shows the supported panel variants: 4 `stat` tiles (CPU, RAM, load,
+  uptime), 2 `gauge` panels (CPU, RAM), 1 `bargauge` (partition usage), 1
+  `piechart` (CPU by mode), 1 `histogram` (`prometheus_http_request_duration_seconds_bucket`),
+  1 `barchart` (network receive by device), 1 `table` (filesystem usage), 3
+  `timeseries` (CPU modes, memory, load) and a `text` notes panel.
   To test the managed mode, add `managed_by_datasource: prometheus` to the exporter
   entry (or register an exporter with `--managed-by-datasource prometheus`); then
   direct scraping is refused unless `--direct` is passed.
@@ -351,8 +356,23 @@ docker compose up -d
 docker compose ps
 ```
 
-Wait until `prometheus` is healthy (about 5 s). Then run commands inside the
-`devop-loss` container:
+The `devop-loss` service has `stdin_open: true` and `tty: true`. The image
+entrypoint is `devop-loss` (the TUI), so after `up -d` the TUI process stays alive
+in the background and `docker compose exec` works. Wait until `prometheus` is
+healthy (about 5 s). Then run commands inside the `devop-loss` container. `exec`
+does not apply the entrypoint, so start each command with `devop-loss`:
+
+```bash
+docker compose exec devop-loss devop-loss system
+docker compose exec devop-loss devop-loss system --output json
+```
+
+Inside Docker, `system` reports the devop-loss **container** (hostname = container
+ID, image OS, container processes/network, `overlay` root) and prints
+`Scope : container`; JSON has `host.in_container: true`. Use the Compose
+Prometheus/dashboards for host metrics, or mount host paths/namespaces
+(`--pid=host --network=host --uts=host -v /:/hostfs:ro`, see
+[docker operations](docker.md#what-the-container-can-and-cannot-see)).
 
 ```bash
 # 1. Check the mounted configuration and datasource
@@ -407,6 +427,12 @@ devop-loss dashboard show node-exporter-terminal
 
 Notes:
 
+- `docker compose exec devop-loss devop-loss <cmd>` runs a CLI command in the
+  container already started by `up -d`. For the interactive TUI, use
+  `docker compose run --rm devop-loss` (one-shot container, dashboard opens
+  automatically) or `docker compose attach devop-loss` to attach to the running
+  container's TUI. `docker compose run --rm devop-loss system` works too because
+  `run` uses the entrypoint, so the binary name is not repeated.
 - The scrape interval of the test Prometheus is 5 s. `up{job="node-exporter"}` and
   `node_*` metrics appear after the first scrape. Wait about 10 s after
   `docker compose up` before running dashboard panels that use `rate(...)`.

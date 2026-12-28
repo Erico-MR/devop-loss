@@ -1345,6 +1345,7 @@ mod tests {
                 cpu_arch: Some("x86_64".into()),
                 uptime_seconds: 10,
                 logical_cpus: 1,
+                in_container: false,
             },
             cpu: CpuInfo {
                 usage_percent: 1.0,

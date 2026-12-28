@@ -52,6 +52,10 @@ pub struct HostInfo {
     pub cpu_arch: Option<String>,
     pub uptime_seconds: u64,
     pub logical_cpus: usize,
+    /// True when devop-loss runs inside a container (Docker, Podman, Kubernetes).
+    /// The other fields are then scoped to the container namespaces, not the host.
+    #[serde(default)]
+    pub in_container: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -144,6 +148,7 @@ struct HostStatic {
     long_os_version: Option<String>,
     kernel_version: Option<String>,
     cpu_arch: Option<String>,
+    in_container: bool,
 }
 
 impl HostStatic {
@@ -155,8 +160,39 @@ impl HostStatic {
             long_os_version: System::long_os_version().ok(),
             kernel_version: System::kernel_version().ok(),
             cpu_arch: Some(System::cpu_arch()),
+            in_container: detect_in_container(),
         }
     }
+}
+
+/// Detects whether the current process runs inside a container.
+fn detect_in_container() -> bool {
+    if std::path::Path::new("/.dockerenv").exists()
+        || std::path::Path::new("/run/.containerenv").exists()
+    {
+        return true;
+    }
+    if std::env::var_os("container").is_some_and(|value| !value.is_empty()) {
+        return true;
+    }
+    std::fs::read_to_string("/proc/1/cgroup")
+        .map(|text| cgroup_indicates_container(&text))
+        .unwrap_or(false)
+}
+
+/// Checks cgroup paths for container runtimes.
+fn cgroup_indicates_container(text: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "docker",
+        "kubepods",
+        "containerd",
+        "lxc",
+        "podman",
+        "libpod",
+        "crio",
+    ];
+    let lower = text.to_ascii_lowercase();
+    MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
 struct SystemState {
@@ -378,6 +414,7 @@ impl SystemState {
                 cpu_arch: self.host.cpu_arch.clone(),
                 uptime_seconds: System::uptime().unwrap_or(0),
                 logical_cpus: cpu.core_count,
+                in_container: self.host.in_container,
             },
             cpu,
             memory,
@@ -836,6 +873,7 @@ mod tests {
                 cpu_arch: Some("x86_64".into()),
                 uptime_seconds: 3600,
                 logical_cpus: 2,
+                in_container: false,
             },
             cpu: CpuInfo {
                 usage_percent: 42.5,
@@ -884,6 +922,19 @@ mod tests {
                 running: 3,
             },
         }
+    }
+
+    #[test]
+    fn detects_container_cgroups() {
+        assert!(cgroup_indicates_container("0::/docker/abcdef\n"));
+        assert!(cgroup_indicates_container(
+            "12:pids:/kubepods/besteffort/pod1\n"
+        ));
+        assert!(cgroup_indicates_container(
+            "0::/system.slice/containerd.service\n"
+        ));
+        assert!(!cgroup_indicates_container("0::/init.scope\n"));
+        assert!(!cgroup_indicates_container(""));
     }
 
     #[test]

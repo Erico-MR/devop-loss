@@ -42,6 +42,7 @@ fn snapshot() -> SystemSnapshot {
             cpu_arch: Some("x86_64".into()),
             uptime_seconds: 90_061,
             logical_cpus: 4,
+            in_container: false,
         },
         cpu: CpuInfo {
             usage_percent: 42.5,

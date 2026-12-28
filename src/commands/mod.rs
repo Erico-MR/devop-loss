@@ -140,6 +140,12 @@ fn print_system_table(snapshot: &SystemSnapshot) {
             .unwrap_or_else(|| "unknown OS".into())
     );
     println!("Timestamp : {}", snapshot.timestamp.to_rfc3339());
+    if host.in_container {
+        println!("Scope     : container (devop-loss runs in a container)");
+        println!(
+            "            Host metrics need mounted volumes/namespaces or Prometheus; see docs/operations/docker.md"
+        );
+    }
     println!(
         "Kernel    : {}",
         host.kernel_version.as_deref().unwrap_or("unknown")
@@ -547,9 +553,18 @@ fn cmd_hosts(cli: &Cli, rt: &Handle) -> Result<i32, AppError> {
                 format_duration(host.uptime_seconds),
                 load
             );
-            println!(
-                "\nScope: local host only. Remote hosts and agents are not supported in this build."
-            );
+            if host.in_container {
+                println!(
+                    "\nScope: container namespaces (devop-loss runs in a container). Remote hosts and agents are not supported in this build."
+                );
+                println!(
+                    "Host metrics need mounted volumes/namespaces or Prometheus; see docs/operations/docker.md"
+                );
+            } else {
+                println!(
+                    "\nScope: local host only. Remote hosts and agents are not supported in this build."
+                );
+            }
         }
     }
     Ok(EXIT_OK)

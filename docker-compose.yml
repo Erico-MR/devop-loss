@@ -46,6 +46,15 @@ services:
       - ./examples/grafana-node-exporter.json:/home/devop-loss/grafana-node-exporter.json:ro
       # Optional: mount your own configuration file instead.
       # - "$HOME/.config/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro"
-    # Optional on Linux hosts for host-level system metrics:
+    # Container scope by default: Overview/System show the devop-loss container
+    # (container ID as hostname, image OS, container processes/network, overlay
+    # root). The TUI marks it with [container] and `devop-loss system` prints
+    # `Scope : container`. Use the Compose Prometheus (dashboard datasource) for
+    # host-level metrics, or share the host below on Linux hosts.
+    # Optional on Linux hosts for host-level system metrics (lowers isolation):
     # pid: host
     # network_mode: host
+    # uts: host
+    # And uncomment these host mounts in `volumes:` above:
+    # - /:/hostfs:ro
+    # - /etc/os-release:/etc/os-release:ro

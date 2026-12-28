@@ -62,6 +62,52 @@ host disks. On Microsoft Windows and Docker Desktop, containers run on a Linux V
 even with host namespace flags, the "host" seen from the container is that Linux
 VM, not the Windows host.
 
+### Observed results (published image `ercdockercr/devop-loss:0.1.1`)
+
+Test run on a Debian/Ubuntu cloud host with `system --output table`:
+
+| Field | Default container | With host flags (below) |
+| --- | --- | --- |
+| Hostname | container ID (`3a5104546a7d`) | host name (`vmi3809836`) |
+| OS | Debian 12 (image) | Ubuntu 26.04 (host `/etc/os-release`) |
+| Processes | 6 | 1409 |
+| Network | `eth0`, `lo` (container) | host interfaces (`docker0`, `veth*`, `br-*`, ...) |
+| Filesystems | `overlay` root + `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf` binds | `/hostfs` (host root) + host partitions |
+| CPU / RAM / uptime / load | host values (procfs not isolated by default) | host values |
+
+devop-loss detects the container (`.dockerenv`, `/.containerenv`, `container`
+environment variable or container runtime cgroup markers). When detected, the
+`system` table prints `Scope : container (...)`, the TUI Overview/System panels
+show a `[container]` tag and a hint, and `system --output json` sets
+`"host": { ..., "in_container": true }`. Use it to avoid reading container-scoped
+values as host values.
+
+### Host data options
+
+1. **Mount host paths and share namespaces (Linux hosts).** Example that produced
+   the right-hand column above:
+
+   ```bash
+   docker run --rm --pid=host --network=host --uts=host \
+     -v /:/hostfs:ro \
+     -v /etc/os-release:/etc/os-release:ro \
+     ercdockercr/devop-loss:0.1.1 system --output table
+   ```
+
+   In `docker-compose.yml`, uncomment `pid: host` and `network_mode: host`, and add
+   the host mounts (`- /:/hostfs:ro`, `- /etc/os-release:/etc/os-release:ro`) under
+   the `devop-loss` service volumes. Sharing host namespaces lowers isolation;
+   use it only when you deliberately want host-level monitoring.
+2. **Query Prometheus/node-exporter (preferred).** Prometheus scrapes a
+   node-exporter that runs on the host (the Compose stack exposes
+   `http://prometheus:9090`). Inside the container run
+   `devop-loss connect --url http://prometheus:9090 --name prometheus`. This keeps
+   the container isolated and gives host-level metrics through the datasource and
+   dashboards. Note: the bundled `node-exporter` service exposes the metrics of its
+   own container namespace; to monitor the host, run node-exporter on the host
+   (for example `docker run --net=host --pid=host -v /:/hostfs:ro prom/node-exporter
+   --path.rootfs=/hostfs`) and point Prometheus at it.
+
 ### Opt-in host namespace sharing (Linux hosts)
 
 To monitor the Linux host from a container, share the required namespaces explicitly:
@@ -73,11 +119,13 @@ docker run --rm -it \
   devop-loss:dev system
 ```
 
-With `--pid=host --network=host`, the process list and network interfaces come from
-the host namespace (in a local Docker Desktop test this increased reported processes
-from ~10 to ~159 and exposed the host bridge interfaces). Filesystems still reflect
-the container mount namespace; mounting `/proc` or `/sys` read-only does not change
-`sysinfo` mount listings unless the matching mount namespace is shared.
+With `--pid=host --network=host --uts=host`, the process list, network interfaces and
+hostname come from the host namespace; add `-v /:/hostfs:ro` and
+`-v /etc/os-release:/etc/os-release:ro` to see host filesystems and the host OS
+release. Without the mount namespace, filesystems still reflect the container mount
+namespace; mounting `/proc` or `/sys` read-only does not change `sysinfo` mount
+listings unless the matching mount namespace is shared (for example `--privileged`
+or `--pid=host` alone is not enough).
 
 Sharing host namespaces reduces isolation and exposes host information. Use it only
 when you deliberately want host-level monitoring, and never add privileges that are

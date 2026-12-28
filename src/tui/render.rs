@@ -110,6 +110,12 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
                 snapshot.host.hostname.clone(),
                 Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
             ));
+            if snapshot.host.in_container {
+                spans.push(Span::styled(
+                    " [container]",
+                    Style::default().fg(theme.warning),
+                ));
+            }
             let os = snapshot
                 .host
                 .long_os_version
@@ -775,13 +781,18 @@ fn system_summary_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
         Some(load) => format!("{:.2} {:.2} {:.2}", load.one, load.five, load.fifteen),
         None => "unavailable on this platform".to_string(),
     };
-    vec![
+    let mut lines = vec![
         Line::from(vec![
             Span::styled(
                 format!(" {}  ", host.hostname),
                 Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
             ),
             Span::styled(truncate(&os, 40), muted_style(theme)),
+            if host.in_container {
+                Span::styled("  [container]", Style::default().fg(theme.warning))
+            } else {
+                Span::raw("")
+            },
         ]),
         Line::from(Span::styled(
             format!(" Kernel {kernel} · {arch}"),
@@ -806,7 +817,14 @@ fn system_summary_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
                 Style::default().fg(theme.fg),
             ),
         ]),
-    ]
+    ];
+    if host.in_container {
+        lines.push(Line::from(Span::styled(
+            " Container scope: mount host paths/namespaces or use Prometheus",
+            Style::default().fg(theme.warning),
+        )));
+    }
+    lines
 }
 
 fn state_style(state: HealthState, theme: &Theme) -> Style {
@@ -1037,8 +1055,24 @@ fn system_memory_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
         )),
         Line::from(""),
         Line::from(Span::styled(
-            format!(" Host: {}", host.hostname),
+            if host.in_container {
+                format!(" Host: {} [container]", host.hostname)
+            } else {
+                format!(" Host: {}", host.hostname)
+            },
             Style::default().fg(theme.fg),
+        )),
+        Line::from(Span::styled(
+            if host.in_container {
+                " Scope: container (mount host paths/namespaces or use Prometheus)"
+            } else {
+                ""
+            },
+            if host.in_container {
+                Style::default().fg(theme.warning)
+            } else {
+                muted_style(theme)
+            },
         )),
         Line::from(Span::styled(
             format!(

@@ -100,14 +100,21 @@ Run `npm run test:npm` to execute the installer/launcher tests.
 ### Docker
 
 ```bash
-# Use the published image (Prometheus + node-exporter test stack)
+# Start the Prometheus + node-exporter + devop-loss stack in the background
 docker compose up -d
+
+# Run CLI commands inside the running devop-loss container (entrypoint is not applied)
+docker compose exec devop-loss devop-loss system
+docker compose exec devop-loss devop-loss dashboard show node-exporter-terminal
+
+# Open the interactive TUI: use `run --rm` (or attach to the running container)
+docker compose run --rm devop-loss
 
 # Or build the image locally
 docker build -t devop-loss:dev .
 ```
 
-`docker-compose.yml` uses the published image `ercdockercr/devop-loss:0.1.1`, mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. For host monitoring limits and manual `docker run` options, read [docs/operations/docker.md](docs/operations/docker.md).
+`docker-compose.yml` uses the published image `ercdockercr/devop-loss`, mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. The `devop-loss` service keeps `stdin_open` and `tty` set, so the TUI stays alive after `docker compose up -d` and `docker compose exec` works. The image entrypoint is `devop-loss`: `docker compose run --rm devop-loss system` works without repeating the binary name, while `exec` needs the full command (`docker compose exec devop-loss devop-loss system`). In Docker, the built-in **Overview/System** data is the devop-loss **container**, not the host; mount host paths or namespaces, or query Prometheus/node-exporter, for host values. Read [docs/operations/docker.md](docs/operations/docker.md) before relying on those numbers.
 
 ## Quick start
 
@@ -195,7 +202,7 @@ Global options:
 
 JSON envelopes include `"schema_version": 1`. The schema is versioned so fields can evolve predictably.
 
-- `system --output json`: `schema_version`, `timestamp`, `host`, `cpu`, `memory`, `disks`, `networks`, `load_average`, `process_summary`
+- `system --output json`: `schema_version`, `timestamp`, `host` (`hostname`, `os_*`, `kernel_version`, `cpu_arch`, `uptime_seconds`, `logical_cpus`, `in_container`), `cpu`, `memory`, `disks`, `networks`, `load_average`, `process_summary`
 - `metrics --output json`: `schema_version`, `timestamp`, `count`, `samples[]` with `name`, `value`, `timestamp`, `labels`, `source`, `type`, `unit`
 - `processes --output json`: `schema_version`, `timestamp`, `count`, `processes[]`
 - `docker --output json`: `schema_version`, `timestamp`, `endpoint`, `daemon_version`, `api_version`, `summary`, `containers[]` (each with id, short_id, name, image, state, status, health, restart_count, created_unix, started_at, CPU/memory/network/block I/O, pids, ports, mounts, networks)
@@ -419,7 +426,35 @@ services:
       - ./examples/dashboards:/home/devop-loss/dashboards:ro
 ```
 
-Run it with `docker compose up -d`. The test datasource is `prometheus` (`http://prometheus:9090`, default) and the test exporter is `node-exporter` (`http://node-exporter:9100/metrics`). See [docs/operations/observability.md](docs/operations/observability.md#test-with-docker-compose) for commands to test datasources, queries, exporters, dashboards and the TUI against this stack. Stop it with `docker compose down`. On Linux hosts, set `DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)` so the non-root user can read the socket; Docker Desktop's socket is `root:root` (group 0), which is the default. For a manual run:
+### Start the Compose stack
+
+```bash
+DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d   # Linux hosts
+docker compose ps
+```
+
+On Docker Desktop the socket is `root:root` (group 0), which is the compose default, so `docker compose up -d` is enough. The stack starts `prometheus` (`http://127.0.0.1:9090`), `node-exporter` (`http://127.0.0.1:9100/metrics`) and `devop-loss`. The `devop-loss` service has `stdin_open: true` and `tty: true`, so the TUI process stays alive in the background and you can `exec` commands in it. Wait about 10 s for the first Prometheus scrape.
+
+The test datasource is `prometheus` (`http://prometheus:9090`, default) and the test exporter is `node-exporter` (`http://node-exporter:9100/metrics`). The mounted dashboard `examples/dashboards/node-exporter.json` (`node-exporter-terminal`) shows the supported panel variants: stat, gauge, bargauge, timeseries, piechart, histogram, barchart, table and text.
+
+### Exec, TUI or run?
+
+```bash
+# CLI command in the running container. `exec` does not use the entrypoint,
+# so the command starts with `devop-loss`.
+docker compose exec devop-loss devop-loss config validate
+docker compose exec devop-loss devop-loss datasource test prometheus
+docker compose exec devop-loss devop-loss system
+docker compose exec devop-loss devop-loss dashboard show node-exporter-terminal
+
+# Interactive TUI in a new one-shot container (dashboard opens automatically)
+docker compose run --rm devop-loss
+
+# Or attach to the TUI already running from `docker compose up -d`
+docker compose attach devop-loss
+```
+
+Use `docker compose exec devop-loss devop-loss` only against a running container that has a TTY; prefer `docker compose run --rm devop-loss` for a clean interactive session. Stop the stack with `docker compose down` (add `-v` to remove Prometheus data). Full command list: [docs/operations/observability.md](docs/operations/observability.md#test-with-docker-compose). For a manual run:
 
 ```bash
 docker run --rm -it \
@@ -428,7 +463,16 @@ docker run --rm -it \
   devop-loss:dev
 ```
 
-By default, a container only sees its own namespaces for system metrics. Sharing host namespaces (`--pid=host --network=host`) is a deliberate choice with security implications. See [docs/operations/docker.md](docs/operations/docker.md) for tested host-monitoring options and limitations.
+### Container data versus host data
+
+In Docker, the built-in system collector reads the namespaces of the **devop-loss container**, not the host. On the image default, `devop-loss system` reports the container hostname (the container ID), the image OS (Debian bookworm), the container processes and network interfaces, and an `overlay` root filesystem plus bind mounts (`/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf`). CPU count, memory total, uptime and load average can still show host-wide values because `/proc` is not fully isolated by default. A `[container]` tag and a `Scope: container` line appear in the TUI Overview/System panels and in the `system` table output; `host.in_container` is `true` in JSON.
+
+To get host-level data you have two options:
+
+- **Mount host paths and share namespaces** (Linux hosts, deliberate security choice): `--pid=host --network=host --uts=host -v /:/hostfs:ro -v /etc/os-release:/etc/os-release:ro`. `hostname`, processes, network interfaces and filesystems then come from the host. Compose comments show where to uncomment `pid: host` and `network_mode: host`.
+- **Use Prometheus/node-exporter** (preferred for production): the Compose stack already provides `http://prometheus:9090`; run `devop-loss connect --url http://prometheus:9090 --name prometheus` inside the container. Values are then host-accurate as far as node-exporter can see the host.
+
+On Windows/macOS with Docker Desktop, even host namespace flags show the Linux VM, not the Windows or macOS host. See [docs/operations/docker.md](docs/operations/docker.md) for the tested results and limitations.
 
 ## Security considerations
 
