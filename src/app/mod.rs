@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::collectors::docker::{ContainerLog, DockerCollector, DockerContainer, DockerSnapshot};
 use crate::collectors::register_builtin_collectors;
 use crate::collectors::system::{ProcessInfo, SystemCollector, SystemSnapshot};
-use crate::config::{Config, Timezone};
+use crate::config::{Config, HumanDuration, Timezone};
 use crate::core::{
     AppError, CollectionOutcome, CollectorContext, CollectorHealth, CollectorRegistry, HealthState,
 };
@@ -447,7 +447,9 @@ impl App {
         )
     }
 
-    /// Marks every current panel as loading and asks the event loop to refresh.
+    /// Asks the event loop to refresh the current dashboard. Previous panel
+    /// results stay on screen while the new query runs, so the dashboard does
+    /// not blank out or flicker on each refresh.
     pub fn mark_dashboard_reload(&mut self) {
         let Some(dashboard) = self.current_dashboard().cloned() else {
             return;
@@ -457,6 +459,11 @@ impl App {
             .ordered_panels()
             .into_iter()
             .map(|panel| {
+                if let Some(old) = previous.iter().find(|r| r.panel_id == panel.id)
+                    && !matches!(old.state, PanelState::Pending | PanelState::Loading)
+                {
+                    return old.clone();
+                }
                 let mut result = PanelResult {
                     panel_id: panel.id.clone(),
                     panel_title: panel.title.clone(),
@@ -471,6 +478,17 @@ impl App {
             })
             .collect();
         self.dashboard_loading = true;
+    }
+
+    /// Auto-refresh interval of the current dashboard: the dashboard JSON
+    /// `refresh` value when present, otherwise the application refresh interval.
+    pub fn dashboard_refresh_interval(&self) -> Duration {
+        self.current_dashboard()
+            .and_then(|dashboard| dashboard.refresh.as_deref())
+            .and_then(|raw| HumanDuration::parse(raw).ok())
+            .map(HumanDuration::as_duration)
+            .filter(|duration| !duration.is_zero())
+            .unwrap_or_else(|| self.refresh_interval())
     }
 
     pub fn take_dashboard_loading(&mut self) -> bool {

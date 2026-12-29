@@ -13,14 +13,14 @@ docker run --rm devop-loss:dev doctor
 The image is a multi-stage build:
 
 - **Builder:** `rust:bookworm` with the pinned toolchain from `rust-toolchain.toml`, dependency layer caching, release build with LTO/strip.
-- **Runtime:** `debian:bookworm-slim` with `ca-certificates`, a dedicated non-root user `devop-loss` (UID/GID 10001), home directory `/home/devop-loss`, and data directory `/var/lib/devop-loss`.
-- **Entrypoint:** `devop-loss` as PID 1 so terminal signals (`SIGTERM`, `SIGINT`) reach the application directly. The TUI handles `Ctrl+C`, `SIGTERM` and restores the terminal on shutdown.
+- **Runtime:** `debian:bookworm-slim` with `ca-certificates`, `gosu`, a dedicated non-root user `devop-loss` (UID/GID 10001), home directory `/home/devop-loss`, and data directory `/var/lib/devop-loss`.
+- **Entrypoint:** starts as root only to read the host Docker socket group, adds `devop-loss` to that group, then drops privileges with `gosu` and replaces itself with `devop-loss` as PID 1. Arguments are passed to the `devop-loss` binary. If the container starts with a non-root `--user`, the entrypoint runs the binary as that user. Terminal signals (`SIGTERM`, `SIGINT`) reach the application directly; the TUI handles `Ctrl+C`, `SIGTERM` and restores the terminal on shutdown.
 
 Verify the runtime user:
 
 ```bash
-docker run --rm --entrypoint id devop-loss:dev
-# uid=10001(devop-loss) gid=10001(devop-loss) groups=10001(devop-loss)
+docker run --rm --entrypoint gosu devop-loss:dev devop-loss id
+# uid=10001(devop-loss) gid=10001(devop-loss) groups=10001(devop-loss)[, socket group]
 ```
 
 ## Interactive terminal usage
@@ -142,19 +142,18 @@ configured). The included `docker-compose.yml` wires the socket by default:
 docker compose up -d
 ```
 
-On Linux hosts, set the socket group so the non-root container user can read
-the socket:
+The image entrypoint handles the socket group automatically. At start it reads
+the group of `/var/run/docker.sock` inside the container, adds the `devop-loss`
+user to that group (creating a group for the host GID when it does not exist),
+then drops root privileges and runs `devop-loss`. No `.env`, `DOCKER_GID` value
+or `group_add` is needed, on Linux hosts or Docker Desktop. If the socket is not
+mounted, the entrypoint skips this step and Docker monitoring shows
+`UNAVAILABLE`.
 
-```bash
-DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d
-```
-
-Docker Desktop's socket inside the Linux VM is `root:root` (group 0), which is
-the default in `docker-compose.yml`. Manual run:
+Manual run:
 
 ```bash
 docker run --rm -it \
-  --group-add "${DOCKER_GID:-0}" \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   devop-loss:dev
 ```
@@ -162,13 +161,26 @@ docker run --rm -it \
 Verify Docker monitoring:
 
 ```bash
-docker run --rm --group-add "${DOCKER_GID:-0}" \
+docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   devop-loss:dev docker --output table
-docker run --rm --group-add "${DOCKER_GID:-0}" \
+docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   devop-loss:dev docker --logs <container>
 ```
+
+When you override the entrypoint or start with `--user` (for example
+`docker compose exec -u devop-loss ...`), the group setup is skipped; use
+`--group-add` with the host socket group, or run as root.
+
+`docker compose exec` runs as root by default because the container starts as
+root before the entrypoint drops privileges. A command run that way can create
+root-owned files in `/home/devop-loss` (for example `config.yaml`), and those
+files can block later runs as `devop-loss`. The entrypoint fixes this on every
+start: it gives root-owned files in `/home/devop-loss` and `/var/lib/devop-loss`
+back to `devop-loss` before it drops privileges. Read-only mounts are skipped.
+To avoid the issue, use `docker compose run --rm devop-loss` or
+`docker compose exec -u devop-loss devop-loss devop-loss`.
 
 In the TUI, press `5` for the Docker view: the container table is on the left
 and a live log pane for the selected container is on the right (last 200 lines,

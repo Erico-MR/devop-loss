@@ -114,7 +114,7 @@ docker compose run --rm devop-loss
 docker build -t devop-loss:dev .
 ```
 
-`docker-compose.yml` uses the published image `ercdockercr/devop-loss`, mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`) and adds the socket group so the non-root process can read it. The `devop-loss` service keeps `stdin_open` and `tty` set, so the TUI stays alive after `docker compose up -d` and `docker compose exec` works. The image entrypoint is `devop-loss`: `docker compose run --rm devop-loss system` works without repeating the binary name, while `exec` needs the full command (`docker compose exec devop-loss devop-loss system`). In Docker, the built-in **Overview/System** data is the devop-loss **container**, not the host; mount host paths or namespaces, or query Prometheus/node-exporter, for host values. Read [docs/operations/docker.md](docs/operations/docker.md) before relying on those numbers.
+`docker-compose.yml` uses the published image `ercdockercr/devop-loss` and mounts the host Docker socket read-only (`/var/run/docker.sock:/var/run/docker.sock:ro`). The image entrypoint detects the socket group at start, adds the non-root user `devop-loss` to it, then drops privileges; no `.env` or `DOCKER_GID` setting is needed. The `devop-loss` service keeps `stdin_open` and `tty` set, so the TUI stays alive after `docker compose up -d` and `docker compose exec` works. The entrypoint passes its arguments to `devop-loss`: `docker compose run --rm devop-loss system` works without repeating the binary name, while `exec` does not run the entrypoint and needs the full command (`docker compose exec devop-loss devop-loss system`). In Docker, the built-in **Overview/System** data is the devop-loss **container**, not the host; mount host paths or namespaces, or query Prometheus/node-exporter, for host values. Read [docs/operations/docker.md](docs/operations/docker.md) before relying on those numbers.
 
 ## Quick start
 
@@ -415,11 +415,10 @@ services:
     image: prom/node-exporter:v1.8.2
     ports: ["9100:9100"]
   devop-loss:
-    image: ercdockercr/devop-loss:0.1.1
+    image: ercdockercr/devop-loss:latest
     stdin_open: true
     tty: true
     depends_on: [prometheus, node-exporter]
-    group_add: ["${DOCKER_GID:-0}"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./docker/devop-loss/config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro
@@ -429,11 +428,12 @@ services:
 ### Start the Compose stack
 
 ```bash
-DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d   # Linux hosts
+docker compose pull
+docker compose up -d
 docker compose ps
 ```
 
-On Docker Desktop the socket is `root:root` (group 0), which is the compose default, so `docker compose up -d` is enough. The stack starts `prometheus` (`http://127.0.0.1:9090`), `node-exporter` (`http://127.0.0.1:9100/metrics`) and `devop-loss`. The `devop-loss` service has `stdin_open: true` and `tty: true`, so the TUI process stays alive in the background and you can `exec` commands in it. Wait about 10 s for the first Prometheus scrape.
+The image entrypoint detects the Docker socket group at container start on Linux hosts and on Docker Desktop, adds the `devop-loss` user to that group, then drops root privileges. No `.env` or `DOCKER_GID` variable is needed. The stack starts `prometheus` (`http://127.0.0.1:9090`), `node-exporter` (`http://127.0.0.1:9100/metrics`) and `devop-loss`. The `devop-loss` service has `stdin_open: true` and `tty: true`, so the TUI process stays alive in the background and you can `exec` commands in it. Wait about 10 s for the first Prometheus scrape.
 
 The test datasource is `prometheus` (`http://prometheus:9090`, default) and the test exporter is `node-exporter` (`http://node-exporter:9100/metrics`). The mounted dashboard `examples/dashboards/node-exporter.json` (`node-exporter-terminal`) shows the supported panel variants: stat, gauge, bargauge, timeseries, piechart, histogram, barchart, table and text.
 
@@ -458,7 +458,6 @@ Use `docker compose exec devop-loss devop-loss` only against a running container
 
 ```bash
 docker run --rm -it \
-  --group-add "${DOCKER_GID:-0}" \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   devop-loss:dev
 ```
@@ -482,7 +481,7 @@ On Windows/macOS with Docker Desktop, even host namespace flags show the Linux V
 - TLS verification is never disabled by default.
 - Secrets are redacted from configuration output and error messages.
 - Dashboard logs are written to the platform data directory (`devop-loss/devop-loss.log`), not stderr, so terminal rendering is not corrupted.
-- The Docker collector is enabled by default and uses the host socket configured in `collectors.docker.socket` (`/var/run/docker.sock`). Socket access can grant host-level control: mount it read-only (`:ro`), grant only the socket group, and disable the collector with `collectors.docker.enabled=false` or `DEVOP_LOSS_DOCKER_ENABLED=false` if you do not want Docker monitoring. devop-loss only issues read-only HTTP GET requests; note that a read-only bind mount does not make the Docker API itself read-only.
+- The Docker collector is enabled by default and uses the host socket configured in `collectors.docker.socket` (`/var/run/docker.sock`). Socket access can grant host-level control: mount it read-only (`:ro`); the image entrypoint adds the socket group to the non-root user and drops privileges. Disable the collector with `collectors.docker.enabled=false` or `DEVOP_LOSS_DOCKER_ENABLED=false` if you do not want Docker monitoring. devop-loss only issues read-only HTTP GET requests; note that a read-only bind mount does not make the Docker API itself read-only.
 - Kubernetes integration remains disabled by default and must be enabled explicitly.
 - No destructive actions (process termination, Docker mutations, Kubernetes mutations) exist in this build.
 
@@ -493,7 +492,7 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
 - **Dashboard says it requires a TTY**: run it in an interactive terminal. Use `devop-loss system --output table` or `--output json` for scripts and CI.
 - **Terminal too small**: the TUI needs at least `60x16`. Resize the window or enlarge the terminal font.
 - **`Load` shows "unavailable on this platform"**: load average is not supported on Windows; this is expected.
-- **Docker shows `UNAVAILABLE` or `permission denied`**: start Docker, mount `/var/run/docker.sock` in the container, and grant socket access with `--group-add` (Compose: `DOCKER_GID`). Check `devop-loss doctor` and `devop-loss docker`. Set `collectors.docker.socket` or `DOCKER_HOST` for remote/TCP endpoints.
+- **Docker shows `UNAVAILABLE` or `permission denied`**: start Docker and mount `/var/run/docker.sock` in the container. The image entrypoint adds the socket group automatically; if you override the entrypoint or run with `--user`, pass `--group-add` with the host socket group. Check `devop-loss doctor` and `devop-loss docker`. Set `collectors.docker.socket` or `DOCKER_HOST` for remote/TCP endpoints.
 - **A collector shows `UNAVAILABLE`**: its integration is enabled in configuration but not available in this build. Check `devop-loss collectors list` and `devop-loss doctor`.
 - **Windows link error `link.exe` / missing MSVC build tools**: install Visual Studio Build Tools with the "Desktop development with C++" workload, or use the Docker build.
 - **Configuration errors**: run `devop-loss config validate` to see all validation messages.

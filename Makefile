@@ -30,12 +30,12 @@ docker-build:
 	docker build -t $(IMAGE) .
 
 docker-run:
-	docker run --rm -it --group-add "$${DOCKER_GID:-0}" -v /var/run/docker.sock:/var/run/docker.sock:ro $(IMAGE)
+	docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro $(IMAGE)
 
 docker-smoke:
 	docker run --rm $(IMAGE) version
 	docker run --rm $(IMAGE) system --output table
-	docker run --rm --group-add "$${DOCKER_GID:-0}" -v /var/run/docker.sock:/var/run/docker.sock:ro $(IMAGE) docker --output table
+	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro $(IMAGE) docker --output table
 
 npm-test:
 	node --test npm/test/platform.test.js npm/test/install.test.js npm/test/launcher.test.js

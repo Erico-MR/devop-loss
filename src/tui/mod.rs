@@ -62,6 +62,7 @@ pub fn run(mut app: App, rt: &tokio::runtime::Handle) -> Result<(), AppError> {
     }
 
     let mut next_collect = Instant::now();
+    let mut next_dashboard = Instant::now();
     let mut next_connectivity = Instant::now();
     let mut next_logs = Instant::now();
     let mut force_collect = false;
@@ -80,9 +81,6 @@ pub fn run(mut app: App, rt: &tokio::runtime::Handle) -> Result<(), AppError> {
         if let Some(batch) = poll_channel(&mut collect_rx) {
             app.record_outcomes(batch.outcomes);
             app.set_health(batch.health);
-            if app.view == View::Dashboard {
-                app.mark_dashboard_reload();
-            }
             next_collect = Instant::now() + app.refresh_interval();
             dirty = true;
         }
@@ -117,6 +115,7 @@ pub fn run(mut app: App, rt: &tokio::runtime::Handle) -> Result<(), AppError> {
                     app.set_status(err);
                 }
             }
+            next_dashboard = Instant::now() + app.dashboard_refresh_interval();
             dirty = true;
         }
 
@@ -202,6 +201,17 @@ pub fn run(mut app: App, rt: &tokio::runtime::Handle) -> Result<(), AppError> {
         }
 
         if app.view == View::Dashboard
+            && !app.paused
+            && dashboard_rx.is_none()
+            && app.connectivity_checked
+            && now >= next_dashboard
+            && app.dashboard_connection_issue().is_none()
+        {
+            app.mark_dashboard_reload();
+            next_dashboard = now + app.dashboard_refresh_interval();
+        }
+
+        if app.view == View::Dashboard
             && dashboard_rx.is_none()
             && app.connectivity_checked
             && app.take_dashboard_loading()
@@ -243,7 +253,12 @@ pub fn run(mut app: App, rt: &tokio::runtime::Handle) -> Result<(), AppError> {
                 {
                     match app.handle_key(key) {
                         AppAction::Quit => break,
-                        AppAction::Refresh => force_collect = true,
+                        AppAction::Refresh => {
+                            force_collect = true;
+                            if app.view == View::Dashboard {
+                                app.mark_dashboard_reload();
+                            }
+                        }
                         AppAction::None => {}
                     }
                     dirty = true;

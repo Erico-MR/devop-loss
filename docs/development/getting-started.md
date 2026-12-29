@@ -95,13 +95,13 @@ Key rules:
 docker build -t devop-loss:dev .
 docker run --rm devop-loss:dev version
 docker run --rm devop-loss:dev system --output json
-# Docker monitoring through the host socket (non-root needs the socket group)
-docker run --rm --group-add "${DOCKER_GID:-0}" -v /var/run/docker.sock:/var/run/docker.sock:ro devop-loss:dev docker
+# Docker monitoring through the host socket (entrypoint adds the socket group)
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro devop-loss:dev docker
 # Interactive TUI with Docker socket wired by default (published image)
 docker compose up -d
 docker compose run --rm devop-loss
 # Or manually with a local image
-docker run --rm -it --group-add "${DOCKER_GID:-0}" -v /var/run/docker.sock:/var/run/docker.sock:ro devop-loss:dev
+docker run --rm -it -v /var/run/docker.sock:/var/run/docker.sock:ro devop-loss:dev
 ```
 
 ## npm package development

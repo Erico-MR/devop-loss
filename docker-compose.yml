@@ -20,7 +20,7 @@ services:
       - "9100:9100"
 
   devop-loss:
-    image: ercdockercr/devop-loss:0.1.1
+    image: ercdockercr/devop-loss:latest
     stdin_open: true
     tty: true
     depends_on:
@@ -31,11 +31,9 @@ services:
     # Read-only Docker Engine API access for container monitoring (GET only).
     # The socket mount is read-only at the mount level; the daemon API itself
     # does not enforce read-only access, so devop-loss only issues GET requests.
-    # On Linux hosts set DOCKER_GID to the socket group, e.g.
-    #   DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) docker compose up -d
-    # Docker Desktop's socket is owned by root:root (group 0), the default here.
-    group_add:
-      - "${DOCKER_GID:-0}"
+    # The image entrypoint detects the socket group at start, adds the
+    # non-root user `devop-loss` to it, then drops privileges. No .env or
+    # DOCKER_GID setting is needed on Linux hosts or Docker Desktop.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       # Test configuration wired to the compose Prometheus and node-exporter services.

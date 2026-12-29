@@ -331,7 +331,7 @@ The repository `docker-compose.yml` starts a complete test stack:
   `node-exporter` every 5 s.
 - `node-exporter` (`prom/node-exporter:v1.8.2`): metrics on
   <http://127.0.0.1:9100/metrics>.
-- `devop-loss`: uses the published image `ercdockercr/devop-loss:0.1.1`, with
+- `devop-loss`: uses the published image `ercdockercr/devop-loss:latest`, with
   `docker/devop-loss/config.yaml` mounted as its configuration. That config
   declares:
   - datasource `prometheus` (`http://prometheus:9090`, enabled, default);

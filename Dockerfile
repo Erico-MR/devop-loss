@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.title="devop-loss" \
       org.opencontainers.image.source="https://github.com/Erico-MR/devop-loss"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates gosu \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 devop-loss \
     && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/devop-loss --shell /usr/sbin/nologin devop-loss \
@@ -32,11 +32,14 @@ RUN apt-get update \
     && chown -R devop-loss:devop-loss /home/devop-loss /var/lib/devop-loss
 
 COPY --from=builder /src/target/release/devop-loss /usr/local/bin/devop-loss
+COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
-USER devop-loss
+# The container starts as root only long enough for the entrypoint to detect the
+# host Docker socket group and add the devop-loss user to it. It then drops to
+# the non-root user and runs devop-loss as PID 1 (TTY-friendly signal handling).
 ENV HOME=/home/devop-loss
 WORKDIR /home/devop-loss
 
-# TTY-friendly entrypoint with signal forwarding (PID 1 is devop-loss itself).
-ENTRYPOINT ["devop-loss"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD []
