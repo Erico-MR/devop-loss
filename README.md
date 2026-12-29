@@ -13,8 +13,6 @@
 
 devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, processes, metrics, logs and alerts into one keyboard-driven terminal application. It works usefully on a machine with **no monitoring stack installed**. Prometheus, Docker, Kubernetes and OpenTelemetry integrations are optional capabilities, not runtime dependencies.
 
-> **Project status:** pre-1.0, under active development. Implemented and tested: local system monitoring, Docker monitoring, Prometheus-compatible datasources, direct exporter scraping, Grafana dashboard JSON conversion and terminal dashboards, and the npm installer/launcher. The `logs` and `alerts` commands and the Kubernetes collector are not available in this build.
-
 ## Features in this build
 
 - **Real system monitoring** with a native Rust collector (`sysinfo`):
