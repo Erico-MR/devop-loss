@@ -271,7 +271,7 @@ mod tests {
         assert!(
             commands[0]
                 .command
-                .contains("rate(node_cpu_seconds_total[5m])")
+                .contains("rate(node_cpu_seconds_total[315s])")
         );
     }
 }

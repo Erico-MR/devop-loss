@@ -161,6 +161,24 @@ impl<'a> DatasourceResolver<'a> {
             };
         }
 
+        // Grafana dashboard templates often use a template variable as the
+        // datasource UID (for example `${ds_prometheus}`). A Prometheus-typed
+        // reference of that form binds to the configured default datasource.
+        let compatible_type = reference.ds_type.as_deref().is_none_or(|kind| {
+            kind.eq_ignore_ascii_case("prometheus")
+                || kind.to_ascii_lowercase().contains("prometheus")
+        });
+        let variable_uid = reference
+            .uid
+            .as_deref()
+            .is_some_and(|uid| uid.trim().starts_with('$'));
+        if compatible_type
+            && variable_uid
+            && let Some(ds) = self.registry.default_datasource()
+        {
+            return Resolution::Resolved(ds.name.clone());
+        }
+
         // A Grafana dashboard marked with a default datasource maps to the
         // default devop-loss datasource when the type is compatible.
         let compatible = reference.ds_type.as_deref().is_none_or(|kind| {
@@ -250,6 +268,20 @@ mod tests {
             resolver.resolve(None),
             Resolution::Resolved("prometheus-prod".into())
         );
+    }
+
+    #[test]
+    fn template_variable_datasource_uid_binds_to_default() {
+        let reg = registry(&[("prometheus-prod", true)]);
+        let resolver = DatasourceResolver::new(&reg, &BTreeMap::new(), None);
+        let templated = reference(Some("${ds_prometheus}"), None);
+        assert_eq!(
+            resolver.resolve(Some(&templated)),
+            Resolution::Resolved("prometheus-prod".into())
+        );
+        // Unknown concrete UIDs stay unresolved.
+        let unknown = reference(Some("unknown-uid"), None);
+        assert!(!resolver.resolve(Some(&unknown)).is_resolved());
     }
 
     #[test]

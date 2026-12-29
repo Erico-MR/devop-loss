@@ -13,7 +13,7 @@
 
 devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, processes, metrics, logs and alerts into one keyboard-driven terminal application. It works usefully on a machine with **no monitoring stack installed**. Prometheus, Docker, Kubernetes and OpenTelemetry integrations are optional capabilities, not runtime dependencies.
 
-## Features in this build
+## Features
 
 - **Real system monitoring** with a native Rust collector (`sysinfo`):
   - CPU utilization, global and per logical core
@@ -26,14 +26,14 @@ devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, proc
 - **Docker monitoring** through the Docker Engine API (read-only GET requests) over the default host socket `/var/run/docker.sock` (or `DOCKER_HOST`, a Windows named pipe, `tcp://` or `http://`): containers and states, health, restarts, CPU %, memory used/limit/%, network and block I/O totals, ports, mounts, networks and on-demand container logs. The Docker view (`5`) shows a live log pane on the right for the selected container (last 200 lines, refreshed every second): press `Tab` to focus it, `↑`/`↓`/`PageUp`/`PageDown`/`Home`/`End` to scroll, `Esc` to return to the table. Missing daemon, inaccessible socket and permission errors are shown clearly. Enabled by default; disable with `collectors.docker.enabled=false`.
 - **Prometheus and datasource integration**: register Prometheus-compatible datasources (`http`/`https`, custom ports and base paths, basic/bearer auth through environment variables, custom headers, timeouts, custom CA), run instant and range PromQL queries (`query`), and inspect server version and health. See [observability operations](docs/operations/observability.md).
 - **Exporter integration**: register standard exporters (node-exporter, cAdvisor, blackbox, PostgreSQL, MySQL, Redis, NGINX, HAProxy, Docker, Kubernetes, custom), parse `/metrics` exposition text, detect metric families and labels, and scrape directly. Exporters already scraped by a Prometheus datasource are marked and refused unless `--direct` is passed.
-- **Grafana dashboards in the terminal**: put Grafana JSON files in a dashboard folder (`dashboard.dir`, or `./dashboard`), run `devop-loss` once and the dashboard view opens automatically with Grafana-style panels: colored stat tiles, gauge bars, timeseries charts, tables. Import/export, datasource resolution, compatibility reports, panel commands and shell generation are also available. Unsupported elements are reported, never silently dropped.
+- **Grafana dashboards in the terminal**: put Grafana JSON files in a dashboard folder (`dashboard.dir`, or `./dashboard`), run `devop-loss` once and the dashboard view opens automatically with Grafana-style panels: colored stat tiles, gauge bars, timeseries charts, tables. Import/export, datasource resolution, compatibility reports, panel commands and shell generation are also available. Unsupported elements are reported, never silently dropped. Legacy dashboards with `rows` and panel types such as `singlestat` are also converted.
 - **Interactive Ratatui TUI** with dark/light theme, responsive layout, small-terminal handling, ASCII fallback, sparkline history and clear loading/stale/error states.
 - **Views:** `1` Overview, `2` System, `4` Processes, `5` Docker, `6` Dashboard, `0` Settings, plus Help, Process detail, Container detail + logs and Dashboard panel detail overlays. When a dashboard folder has JSON files, startup opens the Dashboard view directly.
 - **Collector abstraction and registry** with fault isolation: a failed or unavailable collector never crashes the app; it is shown as `DEGRADED` or `UNAVAILABLE` with an error summary and last success time.
 - **Configuration** in YAML at `~/.config/devop-loss/config.yaml`, with validation, environment-variable overrides, `config init/validate/show`, and secret redaction.
 - **Non-interactive CLI** with human-readable tables and stable JSON output (`--output json`).
 - **Bounded memory**: ring buffers for metric history and bounded series count.
-- **Multi-stage Dockerfile** running as a non-root user, with documented host-monitoring limits.
+- **Multi-stage Dockerfile** that runs the process as a non-root user, with documented host-monitoring limits.
 
 ## Architecture
 
@@ -59,7 +59,7 @@ devop-loss brings host health, CPU, memory, filesystems, disk I/O, network, proc
 
 - UI, collection, configuration and metrics are separate modules; integrations are not hard-coded into the TUI.
 - The collector trait lives in [`src/core/collector.rs`](src/core/collector.rs); the registry in [`src/core/registry.rs`](src/core/registry.rs).
-- See [architecture overview](docs/architecture/overview.md) and [architecture decisions](docs/architecture/decisions/).
+- See [architecture overview](docs/architecture/overview.md).
 
 ## Installation
 
@@ -233,6 +233,76 @@ docker.container.restarts, pids{name,image,state}
 ```
 
 ## Prometheus, exporters and Grafana dashboards
+
+### Connect your own Prometheus
+
+devop-loss reads your existing Prometheus HTTP API. It does not start or replace Prometheus.
+
+**With npm (binary on the host):**
+
+```bash
+npm install -g devop-loss
+devop-loss connect --url http://127.0.0.1:9090 --name prometheus
+```
+
+`connect` tests the server live, saves it as the default datasource in `~/.config/devop-loss/config.yaml`, sets `dashboard.datasource` and unlocks dashboards.
+
+**With Docker:** the container must reach Prometheus. Use `http://host.docker.internal:9090` with `--add-host=host.docker.internal:host-gateway` on Linux (Docker Desktop provides that name), `http://prometheus:9090` for a service in the same Compose project, or the LAN/public URL for a remote server. Mount a config file that declares the datasource:
+
+```yaml
+datasources:
+  - name: prometheus
+    type: prometheus
+    url: http://host.docker.internal:9090
+    is_default: true
+dashboard:
+  dir: /home/devop-loss/dashboards
+  datasource: prometheus
+```
+
+```bash
+docker run --rm -it --add-host=host.docker.internal:host-gateway \
+  -v "$PWD/devop-loss-config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro" \
+  -v "$PWD/dashboard:/home/devop-loss/dashboards:ro" \
+  ercdockercr/devop-loss:latest
+```
+
+### Connect your own node_exporter
+
+Run node_exporter on the host, scrape it with your Prometheus, then connect devop-loss to that Prometheus:
+
+```bash
+# 1. node_exporter on the Linux host
+docker run -d --name node-exporter --restart unless-stopped \
+  --net=host --pid=host -v "/:/host:ro,rslave" \
+  prom/node-exporter:v1.8.2 --path.rootfs=/host
+
+# 2. add to your prometheus.yml (target depends on where Prometheus runs), then reload
+# scrape_configs:
+#   - job_name: node-exporter
+#     static_configs:
+#       - targets: ["localhost:9100"]
+
+# 3. check through devop-loss
+devop-loss connect --url http://127.0.0.1:9090 --name prometheus
+devop-loss query --expr 'up{job="node-exporter"}'
+```
+
+Without Prometheus, read node_exporter directly for checks: `devop-loss exporter add --name node-exporter --type node-exporter --url http://192.168.1.10:9100/metrics` then `devop-loss exporter test node-exporter`. Dashboards still need a Prometheus datasource.
+
+Add a public Grafana dashboard (JSON, for example Node Exporter Full ID 1860):
+
+```bash
+mkdir -p ~/.config/devop-loss/dashboards
+curl -fsSL https://grafana.com/api/dashboards/1860/revisions/latest/download \
+  -o ~/.config/devop-loss/dashboards/node-exporter-full.json
+devop-loss dashboard inspect node-exporter-full
+devop-loss
+```
+
+Full steps for npm and Docker, host addresses and dashboard files are in [docs/operations/observability.md](docs/operations/observability.md#use-your-own-prometheus-npm-or-docker).
+
+### Commands
 
 ```bash
 # One command: test Prometheus live, save it as default and unlock dashboards

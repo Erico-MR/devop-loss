@@ -18,8 +18,8 @@ use crate::config::{Config, HumanDuration, resolve_config_path, save_config};
 use crate::core::{AppError, EXIT_OK};
 use crate::dashboard::{
     Dashboard, DashboardStore, LoadedDashboards, execute_dashboard, execute_panel, load_dashboards,
-    render_dashboard_text, render_panel_detail, render_panel_section, resolve_dashboard_dir,
-    slugify,
+    populate_query_variables, render_dashboard_text, render_panel_detail, render_panel_section,
+    resolve_dashboard_dir, slugify,
 };
 use crate::datasources::config::{
     AuthConfig, AuthType, DatasourceConfig, DatasourceType, ExporterConfig, TlsConfig,
@@ -1727,7 +1727,14 @@ fn dashboard_panel(cli: &Cli, args: &DashboardPanelArgs) -> Result<i32, AppError
         }
     }
     let range = dashboard_range(&dashboard);
-    let variables = dashboard.variable_values(&BTreeMap::new());
+    let mut resolved_dashboard = dashboard.clone();
+    populate_query_variables(
+        &datasources,
+        &mut resolved_dashboard,
+        &BTreeMap::new(),
+        None,
+    );
+    let variables = resolved_dashboard.variable_values(&BTreeMap::new());
     let result = execute_panel(&datasources, &dashboard, panel, &range, &variables, None);
     match cli.output {
         OutputFormat::Json => {

@@ -82,6 +82,197 @@ Dashboards only run against a verified connection:
   `connected` and used by the TUI); it never grants access by itself.
 - `datasource test NAME` updates the stored state on success or failure.
 
+## Use your own Prometheus (npm or Docker)
+
+devop-loss does not start, replace or scrape with its own Prometheus server. It
+reads the Prometheus HTTP API (`/api/v1/...`). Any Prometheus 2.x/3.x server
+reachable over HTTP or HTTPS works, on the same machine or on a remote host.
+
+First check that the Prometheus API is reachable from where devop-loss runs:
+
+```bash
+curl http://127.0.0.1:9090/-/healthy
+# or: curl https://prometheus.example.com/-/healthy
+```
+
+### With npm (binary on the host)
+
+```bash
+npm install -g devop-loss
+devop-loss connect --url http://127.0.0.1:9090 --name prometheus
+```
+
+`connect` tests the server before saving anything. On success it stores the
+datasource as default in `~/.config/devop-loss/config.yaml`, sets
+`dashboard.datasource`, rewrites broken Grafana mappings and unlocks dashboards.
+With dashboard files in the dashboard folder, `devop-loss` then opens the
+dashboard view directly (`dashboard.auto_open` defaults to `true`).
+
+If your Prometheus needs authentication, keep the secret in an environment
+variable and register the datasource explicitly:
+
+```bash
+export PROMETHEUS_TOKEN=your-secret-token
+devop-loss datasource add --name prometheus --url https://prometheus.example.com \
+  --auth-type bearer --token-env PROMETHEUS_TOKEN --default
+devop-loss datasource test prometheus
+devop-loss query --expr 'up'
+```
+
+Use `http://` or `https://` URLs with optional port and base path. Basic auth,
+custom headers, custom CA and timeouts are described in
+[Datasources](#datasources).
+
+### With Docker
+
+The container must be able to reach your Prometheus URL:
+
+- **Prometheus on the Docker host (Linux):** add
+  `--add-host=host.docker.internal:host-gateway` (or use `--network=host`) and
+  use `http://host.docker.internal:9090`.
+- **Docker Desktop (Windows/macOS):** `http://host.docker.internal:9090` works
+  without extra flags. Containers run in a Linux VM, so a Prometheus running on
+  Windows/macOS itself must listen on an address reachable from that VM.
+- **Prometheus in the same Compose project:** use its service name, for example
+  `http://prometheus:9090`.
+- **Prometheus on another machine:** use its LAN address or public URL.
+
+Create a config file (for example `./devop-loss-config.yaml`):
+
+```yaml
+datasources:
+  - name: prometheus
+    type: prometheus
+    url: http://host.docker.internal:9090
+    enabled: true
+    is_default: true
+
+dashboard:
+  dir: /home/devop-loss/dashboards
+  datasource: prometheus
+  auto_open: true
+```
+
+Mount it read-only and start the terminal:
+
+```bash
+docker run --rm -it \
+  --add-host=host.docker.internal:host-gateway \
+  -v "$PWD/devop-loss-config.yaml:/home/devop-loss/.config/devop-loss/config.yaml:ro" \
+  -v "$PWD/dashboard:/home/devop-loss/dashboards:ro" \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  ercdockercr/devop-loss:latest
+```
+
+Remove the Docker socket line if you do not need Docker monitoring. On Linux,
+`--add-host` is required for `host.docker.internal`; Docker Desktop provides it
+already.
+
+To let the container test and save the connection itself, mount a writable
+config directory:
+
+```bash
+mkdir -p ./devop-loss-config
+chown -R 10001:10001 ./devop-loss-config   # Linux: the container runs as UID 10001
+docker run --rm -it --add-host=host.docker.internal:host-gateway \
+  -v "$PWD/devop-loss-config:/home/devop-loss/.config/devop-loss" \
+  ercdockercr/devop-loss:latest connect --url http://host.docker.internal:9090 --name prometheus
+```
+
+The included `docker-compose.yml` is the ready-made example for a Prometheus
+service in Compose (`http://prometheus:9090`). Its config is mounted read-only,
+so edit `docker/devop-loss/config.yaml` instead of running `connect` inside that
+stack.
+
+## Use your own node_exporter
+
+[Prometheus Node Exporter](https://github.com/prometheus/node_exporter) exposes
+host metrics on `http://<host>:9100/metrics`. Install it on each machine to
+monitor, then let your Prometheus scrape it (recommended) or let devop-loss read
+`/metrics` directly.
+
+### 1. Run node_exporter on the host (Linux)
+
+With Docker:
+
+```bash
+docker run -d --name node-exporter --restart unless-stopped \
+  --net=host --pid=host \
+  -v "/:/host:ro,rslave" \
+  prom/node-exporter:v1.8.2 --path.rootfs=/host
+curl -s http://127.0.0.1:9100/metrics | head
+```
+
+Alternatively install the native `node_exporter` binary/package and run it
+under systemd. The default port is `9100`. On Kubernetes, the node-exporter
+DaemonSet from the community chart already exposes the same metrics.
+
+### 2. Scrape it with your Prometheus
+
+Add a job to your `prometheus.yml` and reload Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["192.168.1.10:9100"]
+```
+
+Pick the target address for where **Prometheus** runs:
+
+- on the same host as node_exporter: `localhost:9100`;
+- in Docker on Linux: the host gateway, for example `172.17.0.1:9100` (or run
+  node_exporter in the same Compose network and use `node-exporter:9100`);
+- in Docker Desktop: `host.docker.internal:9100`;
+- Prometheus in the same Compose project as node_exporter: `node-exporter:9100`.
+
+Reload with `curl -X POST http://127.0.0.1:9090/-/reload` when Prometheus runs
+with `--web.enable-lifecycle`, or restart Prometheus. Then check from
+devop-loss:
+
+```bash
+devop-loss query --expr 'up{job="node-exporter"}'
+devop-loss query --expr 'node_load1'
+```
+
+Connect devop-loss to that Prometheus (see above). Values are now host-level as
+far as node_exporter sees the host.
+
+### 3. Read node_exporter without Prometheus (direct mode)
+
+You can read the exposition text directly when you do not have Prometheus:
+
+```bash
+devop-loss exporter add --name node-exporter --type node-exporter \
+  --url http://192.168.1.10:9100/metrics
+devop-loss exporter test node-exporter
+devop-loss exporter scrape node-exporter --limit 20
+```
+
+Direct exporter mode is useful for discovery and checks. Dashboard panels and
+`devop-loss query` run PromQL against a Prometheus datasource, so install
+Prometheus (or use an existing one) for dashboards.
+
+### 4. Add a Grafana dashboard
+
+Grafana dashboards are JSON files (not YAML). Public ones can be downloaded from
+grafana.com. For example, the popular Node Exporter Full dashboard (ID 1860)
+only needs node_exporter:
+
+```bash
+mkdir -p ~/.config/devop-loss/dashboards
+curl -fsSL https://grafana.com/api/dashboards/1860/revisions/latest/download \
+  -o ~/.config/devop-loss/dashboards/node-exporter-full.json
+devop-loss dashboard inspect node-exporter-full
+devop-loss
+```
+
+`dashboard inspect` shows supported, partial and unsupported panels before you
+open the dashboard. The panels use the default Prometheus datasource written by
+`devop-loss connect`. In Docker, mount the JSON folder at
+`/home/devop-loss/dashboards` and set `dashboard.dir` to that path (the Compose
+stack does this).
+
 ## Prometheus HTTP API client
 
 `src/integrations/prometheus/` implements a reusable client for:
@@ -218,6 +409,8 @@ All `dashboard` subcommands (`list`, `show`, `inspect`, `panel`, `open`,
 | histogram | histogram | supported (aggregated buckets) |
 | xychart | bar_chart | partial |
 | piechart | pie_chart | supported |
+| singlestat (legacy) | stat | partial (single value tile) |
+| table-old (legacy) | table | partial |
 | radialbar | gauge | partial |
 | table | table | supported |
 | heatmap | heatmap | partial |
@@ -227,13 +420,21 @@ All `dashboard` subcommands (`list`, `show`, `inspect`, `panel`, `open`,
 | status-history | state_timeline | partial |
 | nodeGraph, sankey, geomap, canvas | value list | unsupported (reported, never silently dropped) |
 
+Legacy dashboards that store panels in top-level `rows` (schema < 14, for
+example older Docker or Prometheus overview dashboards) are converted too:
+panel `span` and `height` values produce a grid layout. Grafana template
+variables used as datasource UID (for example `${ds_prometheus}`) bind to the
+default Prometheus datasource. Panel types such as `singlestat` and `table-old`
+are mapped to their closest terminal equivalent and reported as partial.
+
 Panel parameters read from Grafana JSON:
 
 - PromQL targets: multiple targets per panel, per-target datasource, instant or
   range queries, explicit `range`, `interval`/`step`, `legendFormat` (Go-style
   `{{label}}` templates), hidden targets, dashboard variables in expressions.
-- Variables: defaults/current, options, custom lists, `$__interval`,
-  `$__rate_interval`, `$__interval_ms`, `$__range`, `$__range_s`, `$__range_ms`,
+- Variables: defaults/current, options, custom lists, `$__interval`
+  (query step), `$__rate_interval` (`max(step + 15s, 60s)`, a scrape-interval
+  approximation so `rate(...)` stays valid on short time ranges), `$__interval_ms`, `$__range`, `$__range_s`, `$__range_ms`,
   `$__from`, `$__to`, formats `${var:pipe|csv|regex|json|percentencode|singlequote|doublequote|raw}`
   and legacy `[[var]]`. Query variables (`label_values(label)`,
   `label_values(metric, label)`, `query_result(promql)`) are fetched from the
@@ -357,10 +558,11 @@ docker compose ps
 ```
 
 The `devop-loss` service has `stdin_open: true` and `tty: true`. The image
-entrypoint is `devop-loss` (the TUI), so after `up -d` the TUI process stays alive
-in the background and `docker compose exec` works. Wait until `prometheus` is
-healthy (about 5 s). Then run commands inside the `devop-loss` container. `exec`
-does not apply the entrypoint, so start each command with `devop-loss`:
+entrypoint drops privileges and starts the `devop-loss` binary; with no
+arguments it runs the TUI, so after `up -d` the TUI process stays alive in the
+background and `docker compose exec` works. Wait until `prometheus` is healthy
+(about 5 s). Then run commands inside the `devop-loss` container. `exec` does not
+apply the entrypoint, so start each command with `devop-loss`:
 
 ```bash
 docker compose exec devop-loss devop-loss system
@@ -379,8 +581,8 @@ Prometheus/dashboards for host metrics, or mount host paths/namespaces
 docker compose exec devop-loss devop-loss config validate
 docker compose exec devop-loss devop-loss datasource list
 docker compose exec devop-loss devop-loss datasource test prometheus
-# Or wire it in one step (live-tested, sets default, unlocks dashboards)
-docker compose exec devop-loss devop-loss connect --url http://prometheus:9090 --name prometheus
+# The mounted config already declares this datasource as default.
+# For your own Prometheus, edit docker/devop-loss/config.yaml (the mount is read-only).
 
 # 2. Run PromQL queries (wait ~10 s after start so Prometheus has samples)
 docker compose exec devop-loss devop-loss query --expr 'up'

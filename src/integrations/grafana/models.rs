@@ -25,6 +25,15 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn de_opt_u32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(Value::Number(number)) => number.as_u64().map(|n| n as u32),
+        Some(Value::String(text)) => text.trim().parse::<u32>().ok(),
+        _ => None,
+    })
+}
+
 impl GrafanaDatasourceRef {
     pub fn is_empty(&self) -> bool {
         self.uid.as_deref().is_none_or(|v| v.trim().is_empty())
@@ -199,6 +208,12 @@ pub struct GrafanaPanel {
     pub collapsed: bool,
     #[serde(default)]
     pub panels: Vec<GrafanaPanel>,
+    /// Legacy width out of 12 columns (pre-gridPos dashboards).
+    #[serde(default, deserialize_with = "de_opt_u32")]
+    pub span: Option<u32>,
+    /// Legacy panel height, for example `200px` or a number of pixels.
+    #[serde(default)]
+    pub height: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -332,6 +347,15 @@ pub struct GrafanaDashboardDoc {
     pub time: Option<GrafanaTime>,
     #[serde(default)]
     pub templating: Option<GrafanaTemplating>,
+    #[serde(default)]
+    pub panels: Vec<GrafanaPanel>,
+    /// Legacy Grafana layout (schema < 14): rows contain the panels.
+    #[serde(default)]
+    pub rows: Vec<GrafanaRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GrafanaRow {
     #[serde(default)]
     pub panels: Vec<GrafanaPanel>,
 }

@@ -91,7 +91,7 @@ values as host values.
    docker run --rm --pid=host --network=host --uts=host \
      -v /:/hostfs:ro \
      -v /etc/os-release:/etc/os-release:ro \
-     ercdockercr/devop-loss:0.1.1 system --output table
+     ercdockercr/devop-loss:latest system --output table
    ```
 
    In `docker-compose.yml`, uncomment `pid: host` and `network_mode: host`, and add
@@ -100,13 +100,17 @@ values as host values.
    use it only when you deliberately want host-level monitoring.
 2. **Query Prometheus/node-exporter (preferred).** Prometheus scrapes a
    node-exporter that runs on the host (the Compose stack exposes
-   `http://prometheus:9090`). Inside the container run
-   `devop-loss connect --url http://prometheus:9090 --name prometheus`. This keeps
-   the container isolated and gives host-level metrics through the datasource and
-   dashboards. Note: the bundled `node-exporter` service exposes the metrics of its
-   own container namespace; to monitor the host, run node-exporter on the host
-   (for example `docker run --net=host --pid=host -v /:/hostfs:ro prom/node-exporter
-   --path.rootfs=/hostfs`) and point Prometheus at it.
+   `http://prometheus:9090`). Set the datasource in the mounted config, or mount
+   a writable config directory and run
+   `devop-loss connect --url http://prometheus:9090 --name prometheus` inside
+   the container. This keeps the container isolated and gives host-level
+   metrics through the datasource and dashboards. Note: the bundled
+   `node-exporter` service exposes the metrics of its own container namespace;
+   to monitor the host, run node-exporter on the host (for example
+   `docker run --net=host --pid=host -v /:/hostfs:ro prom/node-exporter
+   --path.rootfs=/hostfs`) and point Prometheus at it. Full steps for your own
+   Prometheus and node_exporter with Docker or npm are in
+   [observability operations](observability.md#use-your-own-prometheus-npm-or-docker).
 
 ### Opt-in host namespace sharing (Linux hosts)
 
@@ -227,4 +231,4 @@ The Dockerfile is architecture-neutral and builds for both `linux/amd64` and
 docker buildx build --platform linux/amd64,linux/arm64 -t devop-loss:dev .
 ```
 
-Published images are available on Docker Hub as `ercdockercr/devop-loss`, with tags `latest` and the release version (for example `0.1.1`), built and pushed for `linux/amd64` by the release workflow.
+Published images are available on Docker Hub as `ercdockercr/devop-loss`, with tags `latest` and the release version (for example `0.1.2`), built and pushed for `linux/amd64` by the release workflow.

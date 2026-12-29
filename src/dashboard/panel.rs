@@ -186,7 +186,8 @@ fn substitute_variable(
     range: Option<&TimeRange>,
 ) -> String {
     let builtin = match name {
-        "__rate_interval" | "__interval" => Some(step.to_string()),
+        "__interval" => Some(step.to_string()),
+        "__rate_interval" => Some(rate_interval(step)),
         "__interval_ms" => Some(format!(
             "{}",
             duration_ms(step).unwrap_or(0.0).round() as i64
@@ -228,6 +229,16 @@ fn substitute_variable(
             None => format!("${name}"),
         },
     }
+}
+
+/// Approximates Grafana's `$__rate_interval` without knowing the scrape
+/// interval: `max(step + 15s, 60s)`, where 15 s is the usual Prometheus scrape
+/// interval. This keeps `rate(...[$__rate_interval])` valid on short ranges.
+fn rate_interval(step: &str) -> String {
+    let step_ms = duration_ms(step).unwrap_or(15_000.0);
+    let millis = (step_ms + 15_000.0).max(60_000.0);
+    let seconds = (millis / 1000.0).ceil() as i64;
+    format!("{}s", seconds.max(1))
 }
 
 fn range_seconds(range: &TimeRange) -> f64 {
@@ -564,7 +575,12 @@ pub fn execute_dashboard(
         return Vec::new();
     }
     let mut resolved_dashboard = dashboard.clone();
-    populate_query_variables(registry, &mut resolved_dashboard, datasource_override);
+    populate_query_variables(
+        registry,
+        &mut resolved_dashboard,
+        variable_overrides,
+        datasource_override,
+    );
     let variables = resolved_dashboard.variable_values(variable_overrides);
     let variables = &variables;
     let workers = ordered.len().min(6);
@@ -642,78 +658,113 @@ fn format_duration_seconds(seconds: f64) -> String {
     }
 }
 
+/// Splits function arguments at top-level commas, ignoring commas inside
+/// braces, brackets, parentheses and quoted strings.
+fn split_top_level_args(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut start = 0usize;
+    for (index, ch) in inner.char_indices() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inner[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim());
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
 /// Fills option lists for query variables that have no saved options/current
 /// value (`label_values(label)`, `label_values(metric, label)`,
 /// `query_result(promql)`), so `${var}` substitution has real candidates.
-fn populate_query_variables(
+/// Variables already resolved earlier in the list are substituted into
+/// dependent variable queries (`label_values(metric{job="$job"}, instance)`).
+pub fn populate_query_variables(
     registry: &DatasourceRegistry,
     dashboard: &mut Dashboard,
+    variable_overrides: &BTreeMap<String, String>,
     datasource_override: Option<&str>,
 ) {
-    for variable in &mut dashboard.variables {
-        if !variable.kind.eq_ignore_ascii_case("query")
-            || !variable.current.is_empty()
-            || !variable.options.is_empty()
-        {
-            continue;
-        }
-        let Some(datasource_name) = datasource_override
-            .map(str::to_string)
-            .or_else(|| variable.datasource.clone())
-            .or_else(|| {
-                registry
-                    .default_datasource()
-                    .map(|datasource| datasource.name.clone())
-            })
-        else {
-            continue;
-        };
-        let Some(datasource) = registry.get(&datasource_name) else {
-            continue;
-        };
-        let Ok(api) = datasource.api() else {
-            continue;
-        };
-        let query = variable.query.trim();
-        let mut options: Vec<String> = Vec::new();
-        if let Some(inner) = query
-            .strip_prefix("label_values(")
-            .and_then(|rest| rest.strip_suffix(')'))
-        {
-            let parts: Vec<&str> = inner
-                .split(',')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .collect();
-            match parts.as_slice() {
-                [label] => {
-                    if let Ok(values) = api.label_values(label) {
-                        options = values;
+    let mut resolved_values: BTreeMap<String, String> = BTreeMap::new();
+    for index in 0..dashboard.variables.len() {
+        let name = dashboard.variables[index].name.clone();
+        let kind = dashboard.variables[index].kind.clone();
+        let query = dashboard.variables[index].query.clone();
+        let datasource = dashboard.variables[index].datasource.clone();
+        let needs_lookup = kind.eq_ignore_ascii_case("query")
+            && dashboard.variables[index].current.is_empty()
+            && dashboard.variables[index].options.is_empty();
+        if needs_lookup {
+            let datasource_name = datasource_override
+                .map(str::to_string)
+                .or(datasource)
+                .or_else(|| {
+                    registry
+                        .default_datasource()
+                        .map(|datasource| datasource.name.clone())
+                });
+            if let Some(datasource_name) = datasource_name
+                && let Some(datasource) = registry.get(&datasource_name)
+                && let Ok(api) = datasource.api()
+            {
+                let query = resolve_expression(&query, &resolved_values, "1m");
+                let query = query.trim();
+                let mut options: Vec<String> = Vec::new();
+                if let Some(inner) = query
+                    .strip_prefix("label_values(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                {
+                    let parts = split_top_level_args(inner);
+                    match parts.as_slice() {
+                        [label] => {
+                            if let Ok(values) = api.label_values(label) {
+                                options = values;
+                            }
+                        }
+                        [metric, label] => {
+                            let expr = format!("count by ({label}) ({metric})");
+                            if let Ok(result) = api.query(&expr, None, None) {
+                                options = result
+                                    .samples
+                                    .iter()
+                                    .filter_map(|sample| sample.labels.get(*label).cloned())
+                                    .collect();
+                            }
+                        }
+                        _ => {}
                     }
+                } else if let Some(inner) = query
+                    .strip_prefix("query_result(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    && let Ok(result) = api.query(inner, None, None)
+                    && let Some(text) = result.text
+                {
+                    options.push(text);
                 }
-                [metric, label] => {
-                    let expr = format!("count by ({label}) ({metric})");
-                    if let Ok(result) = api.query(&expr, None, None) {
-                        options = result
-                            .samples
-                            .iter()
-                            .filter_map(|sample| sample.labels.get(*label).cloned())
-                            .collect();
-                    }
-                }
-                _ => {}
+                options.sort();
+                options.dedup();
+                dashboard.variables[index].options = options;
             }
-        } else if let Some(inner) = query
-            .strip_prefix("query_result(")
-            .and_then(|rest| rest.strip_suffix(')'))
-            && let Ok(result) = api.query(inner, None, None)
-            && let Some(text) = result.text
-        {
-            options.push(text);
         }
-        options.sort();
-        options.dedup();
-        variable.options = options;
+        let value = variable_overrides
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| dashboard.variables[index].value());
+        resolved_values.insert(name, value);
     }
 }
 
@@ -2056,7 +2107,7 @@ mod tests {
                 &vars,
                 "15s"
             ),
-            "rate(node_cpu_seconds_total{instance=\"host1\",mode=\"idle\"}[15s])"
+            "rate(node_cpu_seconds_total{instance=\"host1\",mode=\"idle\"}[60s])"
         );
         assert_eq!(
             resolve_expression("up{job=[[job]]}", &vars, "15s"),

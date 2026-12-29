@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::integrations::IntegrationError;
 use crate::integrations::grafana::models::{
-    GrafanaDashboardDoc, GrafanaDatasourceRef, GrafanaPanel, GrafanaVariable,
+    GrafanaDashboardDoc, GrafanaDatasourceRef, GrafanaGridPos, GrafanaPanel, GrafanaVariable,
 };
 
 /// One datasource reference found in a dashboard document.
@@ -158,7 +158,7 @@ pub fn parse_dashboard_str(text: &str) -> Result<ParsedGrafanaDashboard, Integra
             "Grafana dashboard JSON must be an object",
         ));
     }
-    if raw.get("panels").is_none() && raw.get("title").is_none() {
+    if raw.get("panels").is_none() && raw.get("rows").is_none() && raw.get("title").is_none() {
         return Err(IntegrationError::parse(
             "JSON does not look like a Grafana dashboard (missing `title` and `panels`)",
         ));
@@ -168,6 +168,44 @@ pub fn parse_dashboard_str(text: &str) -> Result<ParsedGrafanaDashboard, Integra
 
     let mut panels = Vec::new();
     flatten_panels(&doc.panels, &mut panels, 0);
+    // Legacy dashboards store panels in `rows` and only give them a `span`.
+    // Give those panels a synthetic grid position so the terminal layout works.
+    let mut row_y = panels
+        .iter()
+        .filter_map(|panel| panel.grid_pos.as_ref())
+        .map(|grid| grid.y.saturating_add(grid.h))
+        .max()
+        .unwrap_or(0);
+    for row in &doc.rows {
+        let mut x = 0u32;
+        let mut row_height = 0u32;
+        for raw_panel in &row.panels {
+            let mut panel = raw_panel.clone();
+            if panel.grid_pos.is_none() {
+                let width = panel.span.unwrap_or(12).clamp(1, 12) * 2;
+                let height = legacy_height(&panel).unwrap_or(8);
+                if x > 0 && x + width > 24 {
+                    row_y += row_height;
+                    x = 0;
+                    row_height = 0;
+                }
+                panel.grid_pos = Some(GrafanaGridPos {
+                    x,
+                    y: row_y,
+                    w: width,
+                    h: height,
+                });
+                x += width;
+                row_height = row_height.max(height);
+            }
+            flatten_panels(std::slice::from_ref(&panel), &mut panels, 0);
+        }
+        if row_height > 0 {
+            row_y += row_height;
+        } else if x > 0 {
+            row_y += 8;
+        }
+    }
     let variables = doc
         .templating
         .as_ref()
@@ -213,6 +251,24 @@ pub fn parse_dashboard_str(text: &str) -> Result<ParsedGrafanaDashboard, Integra
         variables,
         datasource_refs: refs,
     })
+}
+
+/// Height in grid rows from legacy `height` values such as `200px`, `200` or `8`.
+fn legacy_height(panel: &GrafanaPanel) -> Option<u32> {
+    let raw = match panel.height.as_ref()? {
+        serde_json::Value::Number(number) => number.as_f64()?,
+        serde_json::Value::String(text) => text
+            .trim()
+            .trim_end_matches("px")
+            .trim()
+            .parse::<f64>()
+            .ok()?,
+        _ => return None,
+    };
+    if !raw.is_finite() || raw <= 0.0 {
+        return None;
+    }
+    Some(((raw / 25.0).round() as u32).clamp(4, 24))
 }
 
 pub fn parse_dashboard_file(path: &Path) -> Result<ParsedGrafanaDashboard, IntegrationError> {
@@ -330,6 +386,42 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("does not look like")
+        );
+    }
+
+    #[test]
+    fn parses_legacy_rows_layout_with_span_and_height() {
+        let legacy = r##"{
+          "title": "Legacy",
+          "schemaVersion": 13,
+          "rows": [
+            {"title": "Overview", "panels": [
+              {"id": 1, "type": "singlestat", "title": "Uptime", "span": 4, "height": "200px",
+               "datasource": "Prometheus", "targets": [{"refId": "A", "expr": "up"}]},
+              {"id": 2, "type": "graph", "title": "CPU", "span": 8,
+               "datasource": "Prometheus", "targets": [{"refId": "A", "expr": "rate(node_cpu_seconds_total[5m])"}]}
+            ]},
+            {"title": "Second row", "panels": [
+              {"id": 3, "type": "table-old", "title": "Table", "span": 12,
+               "targets": [{"refId": "A", "expr": "node_load1"}]}
+            ]}
+          ]
+        }"##;
+        let parsed = parse_dashboard_str(legacy).unwrap();
+        assert_eq!(parsed.panels.len(), 3);
+        let uptime = &parsed.panels[0];
+        let grid = uptime.grid_pos.as_ref().unwrap();
+        assert_eq!((grid.x, grid.y, grid.w, grid.h), (0, 0, 8, 8));
+        let cpu = &parsed.panels[1];
+        let grid = cpu.grid_pos.as_ref().unwrap();
+        assert_eq!((grid.x, grid.y, grid.w), (8, 0, 16));
+        let table = &parsed.panels[2];
+        let grid = table.grid_pos.as_ref().unwrap();
+        assert_eq!((grid.x, grid.y, grid.w), (0, 8, 24));
+        assert_eq!(
+            parsed.datasource_refs.len(),
+            1,
+            "legacy string datasource refs are collected and deduplicated"
         );
     }
 

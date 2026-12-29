@@ -45,11 +45,21 @@ pub const COMPATIBILITY_MATRIX: &[(&str, &str, &str)] = &[
     ("xychart", "bar_chart", "partial: rendered as bar chart"),
     ("piechart", "pie_chart", "supported"),
     (
+        "singlestat",
+        "stat",
+        "partial: legacy single stat rendered as a stat tile",
+    ),
+    (
         "histogram",
         "histogram",
         "partial: buckets rendered as bars",
     ),
     ("table", "table", "supported"),
+    (
+        "table-old",
+        "table",
+        "partial: legacy table rendered as a terminal table",
+    ),
     (
         "heatmap",
         "heatmap",
@@ -125,12 +135,22 @@ pub fn map_panel_type(raw: &str) -> PanelMapping {
                 Some("xychart is rendered as a bar chart".to_string()),
             ),
             "piechart" => (PanelKind::PieChart, CompatibilityLevel::Supported, None),
+            "singlestat" => (
+                PanelKind::Stat,
+                CompatibilityLevel::Partial,
+                Some("legacy singlestat is rendered as a stat tile".to_string()),
+            ),
             "histogram" => (
                 PanelKind::Histogram,
                 CompatibilityLevel::Partial,
                 Some("histogram buckets are rendered as bars".to_string()),
             ),
             "table" => (PanelKind::Table, CompatibilityLevel::Supported, None),
+            "table-old" => (
+                PanelKind::Table,
+                CompatibilityLevel::Partial,
+                Some("legacy table is rendered as a terminal table".to_string()),
+            ),
             "heatmap" => (
                 PanelKind::Heatmap,
                 CompatibilityLevel::Partial,

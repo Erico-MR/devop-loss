@@ -33,6 +33,12 @@ src/
 │   └── history.rs       Bounded SeriesBuffer, HistoryStore, stats and rates
 ├── app/                 UI-independent application state and key handling
 ├── tui/                 Ratatui rendering, theme, terminal loop and shutdown
+├── dashboard/           Native dashboard model, folder loader, panel execution, text renderer
+├── datasources/         Prometheus datasource registry, config, resolver, connection state
+├── integrations/
+│   ├── prometheus/      Prometheus HTTP API client, query/result models, time parsing
+│   ├── exporters/       Exporter registry, adapters and /metrics exposition parser
+│   └── grafana/         Grafana JSON parser/importer, panel mapper, exporter, CLI generator
 ├── format.rs            Shared human-readable formatting helpers
 └── logging.rs           Tracing setup (stderr for CLI, file for TUI)
 ```
@@ -82,15 +88,15 @@ Integrations that are enabled in configuration but not implemented in this build
 
 ## Storage strategy
 
-- Live-only mode with bounded in-memory history (120 points per series, 256 series maximum). Configuration metadata is YAML. Nothing is persisted except the optional config file and logs.
-- External Prometheus mode queries a compatible API without local time-series storage.
-- `metrics.mode: history|external` is accepted by configuration validation but currently warns and uses live mode.
+- Local metrics are live-only with bounded in-memory history (120 points per series, 256 series maximum). Configuration metadata is YAML. Nothing is persisted except the optional config file, dashboard files and logs.
+- Prometheus datasources are queried live through the Prometheus HTTP API; devop-loss stores no local time-series data for them.
+- `metrics.mode: history|external` is accepted by configuration validation but currently warns and uses live mode. Dashboards use the `datasources` section, not `metrics.mode`.
 
 ## UI architecture
 
 `App` holds all state and handles key events with no terminal I/O, so it is testable. `tui/render.rs` renders `App` with Ratatui using plain text bars/sparklines, which gives full control over ASCII fallback and avoids hidden magic in widgets. The event loop polls crossterm events with a bounded wait, redraws only when dirty, supports resize events, and restores the terminal on quit, panic and `SIGTERM` (Unix) / `Ctrl+C`.
 
-Views: Overview (7 focusable panels, including a Docker summary), System (4 focusable panels), Processes (sortable/filterable table with detail overlay), Docker (filterable container table with detail + on-demand logs overlay), Settings (redacted effective config), Help overlay.
+Views: Overview (7 focusable panels, including a Docker summary), System (4 focusable panels), Processes (sortable/filterable table with detail overlay), Docker (filterable container table with detail + on-demand logs overlay), Dashboard (Grafana-style panels), Settings (redacted effective config), Help overlay.
 
 ### Docker collector
 
@@ -99,7 +105,7 @@ Views: Overview (7 focusable panels, including a Docker summary), System (4 focu
 ## Security model
 
 - Least privilege: no root needed; no destructive operations.
-- The Docker collector is enabled by default on the local host socket, as requested for Docker monitoring; it performs only read-only GET requests. Socket permissions and the opt-out (`collectors.docker.enabled=false`) are documented; Kubernetes remains disabled by default.
+- The Docker collector is enabled by default on the local host socket and performs only read-only GET requests. Socket permissions and the opt-out (`collectors.docker.enabled=false`) are documented; Kubernetes remains disabled by default.
 - Secret redaction in config output and error text.
 - Collector errors are isolated and sanitized before display.
 - Bounded buffers and bounded in-memory state.

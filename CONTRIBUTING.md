@@ -6,7 +6,7 @@ Thanks for your interest in improving devop-loss.
 
 1. Open an issue or discussion for significant changes before writing code.
 2. Fork the repository and create a topic branch.
-3. Read `docs/architecture/overview.md` and relevant ADRs before modifying architecture.
+3. Read `docs/architecture/overview.md` before modifying architecture.
 4. Keep changes focused. Prefer small complete vertical slices over broad unfinished scaffolding.
 5. Add or update tests with every meaningful feature or bug fix.
 6. Run formatting, linting and tests locally:

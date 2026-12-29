@@ -699,6 +699,65 @@ fn dashboard_folder_is_read_without_import_and_auto_resolves_datasource() {
 }
 
 #[test]
+fn dashboard_panel_resolves_chained_query_variables() {
+    let server = MockServer::start();
+    let home = TempDir::new().unwrap();
+    let folder = home.path().join("dashboard");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("chain.json"),
+        r##"{
+          "title": "Chained variables",
+          "uid": "chain",
+          "templating": {"list": [
+            {"name": "job", "type": "query", "query": "label_values(up, job)",
+             "datasource": {"type": "prometheus", "uid": "${ds_prometheus}"}},
+            {"name": "instance", "type": "query", "datasource": {"type": "prometheus", "uid": "${ds_prometheus}"},
+             "query": "label_values(up{job=\"$job\"}, instance)"}
+          ]},
+          "panels": [
+            {"id": 1, "type": "stat", "title": "Up", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+             "datasource": {"type": "prometheus", "uid": "${ds_prometheus}"},
+             "targets": [{"refId": "A", "expr": "up{instance=\"$instance\", job=\"$job\"}"}]}
+          ]
+        }"##,
+    )
+    .unwrap();
+    let config_path = home.path().join("config.yaml");
+    fs::write(
+        &config_path,
+        format!(
+            "dashboard:\n  auto_open: false\n  datasource: prod\ndatasources:\n  - name: prod\n    type: prometheus\n    url: {}\n    enabled: true\n    is_default: true\n",
+            server.url
+        ),
+    )
+    .unwrap();
+    let panel = run(
+        &home,
+        &[
+            "--config",
+            config_path.to_str().unwrap(),
+            "dashboard",
+            "panel",
+            "chain",
+            "up",
+            "--output",
+            "json",
+        ],
+    );
+    assert!(panel.status.success(), "stderr: {}", stderr(&panel));
+    let value = json_stdout(&panel);
+    assert_eq!(value["result"]["state"], "success", "{value}");
+    assert_eq!(
+        value["result"]["result"]["samples"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn grafana_dashboard_import_cli_generation_and_export() {
     let server = MockServer::start();
     let home = TempDir::new().unwrap();
