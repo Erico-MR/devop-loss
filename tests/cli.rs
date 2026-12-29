@@ -48,13 +48,13 @@ fn version_table_and_json() {
     let home = TempDir::new().unwrap();
     let out = run(&home, &["version"]);
     assert!(out.status.success());
-    assert!(stdout(&out).contains("devop-loss 0.1.1"));
+    assert!(stdout(&out).contains("devop-loss 0.1.2"));
 
     let out = run(&home, &["version", "--output", "json"]);
     assert!(out.status.success());
     let value: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(value["name"], "devop-loss");
-    assert_eq!(value["version"], "0.1.1");
+    assert_eq!(value["version"], "0.1.2");
     assert_eq!(value["schema_version"], 1);
 }
 
