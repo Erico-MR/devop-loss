@@ -1,3 +1,26 @@
+# Secrets and credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.tfvars
+*.tfstate
+*.tfstate.*
+secrets/
+credentials/
+
+# Local monitoring configuration
+config.local.yaml
+config.local.yml
+connections.json
+
+# Local dashboards and runtime data
+*.local.json
+coverage/
+dist/
+*.profraw
+
 # Rust build output
 /target
 node_modules/
